@@ -1,0 +1,259 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ComicReader;
+
+use PDO;
+
+/**
+ * Library edits: hide or show pages, take pages out of their story as another kind, or move them into a story.
+ * Every edit is one transaction and one edit_log row holding a snapshot of the pages before it, so undo() can put
+ * them back. Edited pages get source = 'manual', which the importer never overwrites.
+ */
+final readonly class Editor
+{
+    public const array ACTIONS = ['hide', 'show', 'kind', 'assign'];
+
+    public function __construct(private PDO $pdo) {}
+
+    /**
+     * @param list<int> $pageIds
+     * @param array{kind?: string, arc_id?: int, series?: string, title?: string} $opts series + title: a story by
+     *     those names in the pages' title, created (source = 'manual') if there is none yet
+     * @return int the edit_log id (for undo)
+     * @throws \InvalidArgumentException for an impossible edit
+     */
+    public function apply(string $action, array $pageIds, array $opts, ?int $accountId): int
+    {
+        $pageIds = array_values(array_unique(array_map('intval', $pageIds)));
+        if (!$pageIds) {
+            throw new \InvalidArgumentException('Choose at least one page.');
+        }
+        $this->pdo->beginTransaction();
+        try {
+            $before = $this->snapshot($pageIds);
+            if (count($before) !== count($pageIds)) {
+                throw new \InvalidArgumentException('Some of those pages no longer exist.');
+            }
+            $in = implode(',', $pageIds);
+            $created = [];
+            match ($action) {
+                'hide', 'show' => $this->pdo->exec('UPDATE page SET hidden = ' . ($action === 'hide' ? 1 : 0)
+                    . ", source = 'manual' WHERE id IN ($in)"),
+                'kind' => $this->setKind($in, PageKind::tryFrom($opts['kind'] ?? '')
+                    ?? throw new \InvalidArgumentException('Choose what kind of page it is.')),
+                'assign' => $created = $this->assign($before, trim($opts['series'] ?? '') !== ''
+                    ? $this->story((int) $before[0]['issue_id'], $opts['series'], $opts['title'] ?? '')
+                    : (int) ($opts['arc_id'] ?? 0)),
+                default => throw new \InvalidArgumentException('Unknown edit.'),
+            };
+            $deleted = $this->dropEmptyEpisodes(array_unique(array_column($before, 'issue_id')));
+            $this->pdo->prepare('INSERT INTO edit_log (action, payload, account_id) VALUES (?, ?, ?)')
+                ->execute([$action, json_encode(['pages' => $before, 'created' => $created, 'deleted' => $deleted]), $accountId]);
+            $id = (int) $this->pdo->lastInsertId();
+            $this->pdo->commit();
+            return $id;
+        } catch (\Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    /**
+     * Mark issues verified, and freeze their pages: every page becomes source = 'manual', so neither a re-import
+     * nor an improved scanner changes an issue someone has checked. Undoable like any edit.
+     * @param list<int> $issueIds
+     */
+    public function verify(array $issueIds, ?int $accountId): int
+    {
+        $issueIds = array_values(array_unique(array_map('intval', $issueIds)));
+        if (!$issueIds) {
+            throw new \InvalidArgumentException('Nothing to verify.');
+        }
+        $in = implode(',', $issueIds);
+        $this->pdo->beginTransaction();
+        $pageIds = array_map('intval', array_column(Db::all($this->pdo, "SELECT id FROM page WHERE issue_id IN ($in)"), 'id'));
+        $payload = ['pages' => $pageIds ? $this->snapshot($pageIds) : [], 'created' => [], 'deleted' => [],
+            'issues' => Db::all($this->pdo, "SELECT id, status FROM issue WHERE id IN ($in)")];
+        $this->pdo->exec("UPDATE page SET source = 'manual' WHERE issue_id IN ($in)");
+        $this->pdo->exec("UPDATE issue SET status = 'verified' WHERE id IN ($in)");
+        $this->pdo->prepare('INSERT INTO edit_log (action, payload, account_id) VALUES (?, ?, ?)')
+            ->execute(['verify', json_encode($payload), $accountId]);
+        $id = (int) $this->pdo->lastInsertId();
+        $this->pdo->commit();
+        return $id;
+    }
+
+    /**
+     * Throw away the hand edits of one issue (story assignments, kinds, verified) so the caller can re-import it
+     * as the scanner left it. Hidden pages stay hidden: that is about the page, not the story. Logged, not undoable.
+     */
+    public function resetToAutomatic(int $issueId, ?int $accountId): void
+    {
+        $this->pdo->beginTransaction();
+        $this->pdo->prepare("DELETE FROM episode WHERE issue_id = ? AND source = 'manual'")->execute([$issueId]);
+        $this->pdo->prepare("UPDATE page SET source = 'auto' WHERE issue_id = ?")->execute([$issueId]);
+        $this->pdo->prepare("UPDATE issue SET status = 'review', src_hash = NULL WHERE id = ?")->execute([$issueId]);
+        $this->pdo->prepare('INSERT INTO edit_log (action, payload, account_id, undone) VALUES (?, ?, ?, 1)')
+            ->execute(['reset', json_encode(['issue' => $issueId]), $accountId]);
+        $this->pdo->commit();
+    }
+
+    /** @return list<int> the pages an edit changed (empty for an unknown edit) */
+    public function pagesOf(int $logId): array
+    {
+        $row = Db::one($this->pdo, 'SELECT payload FROM edit_log WHERE id = ?', [$logId]);
+        return $row === null ? [] : array_map('intval', array_column(json_decode($row['payload'], true)['pages'] ?? [], 'id'));
+    }
+
+    /**
+     * Put the pages of one edit back as they were.
+     * @return bool false if it was already undone or does not exist
+     * @throws \InvalidArgumentException when later edits make it impossible
+     */
+    public function undo(int $logId): bool
+    {
+        $row = Db::one($this->pdo, 'SELECT * FROM edit_log WHERE id = ? AND undone = 0', [$logId]);
+        if ($row === null) {
+            return false;
+        }
+        $p = json_decode($row['payload'], true, flags: JSON_THROW_ON_ERROR);
+        $this->pdo->beginTransaction();
+        try {
+            $this->restore($p);
+            $this->pdo->prepare('UPDATE edit_log SET undone = 1 WHERE id = ?')->execute([$logId]);
+            $this->pdo->commit();
+        } catch (\PDOException) {
+            $this->pdo->rollBack();
+            throw new \InvalidArgumentException('That edit can’t be undone any more: later edits changed the same stories.');
+        }
+        return true;
+    }
+
+    private function restore(array $p): void
+    {
+        $restoreEp = $this->pdo->prepare('INSERT OR IGNORE INTO episode (id, arc_id, issue_id, number, source) VALUES (?, ?, ?, ?, ?)');
+        foreach ($p['deleted'] as $e) {
+            $restoreEp->execute([$e['id'], $e['arc_id'], $e['issue_id'], $e['number'], $e['source']]);
+        }
+        $page = $this->pdo->prepare('UPDATE page SET kind = ?, hidden = ?, source = ? WHERE id = ?');
+        $unlink = $this->pdo->prepare('DELETE FROM episode_page WHERE page_id = ?');
+        $link = $this->pdo->prepare('INSERT INTO episode_page (episode_id, page_id, ord) VALUES (?, ?, ?)');
+        foreach ($p['pages'] as $s) {
+            $page->execute([$s['kind'], $s['hidden'], $s['source'], $s['id']]);
+            $unlink->execute([$s['id']]);
+            if ($s['episode_id'] !== null) {
+                $link->execute([$s['episode_id'], $s['id'], $s['ord']]);
+            }
+        }
+        $status = $this->pdo->prepare('UPDATE issue SET status = ? WHERE id = ?');
+        foreach ($p['issues'] ?? [] as $i) {
+            $status->execute([$i['status'], $i['id']]);
+        }
+        if ($p['created']) {
+            $this->pdo->exec('DELETE FROM episode WHERE id IN (' . implode(',', array_map('intval', $p['created']))
+                . ') AND id NOT IN (SELECT episode_id FROM episode_page)');
+        }
+    }
+
+    /** @return list<array{id: int, issue_id: int, kind: string, hidden: int, source: string, episode_id: ?int, ord: ?int}> */
+    private function snapshot(array $pageIds): array
+    {
+        return Db::all($this->pdo, 'SELECT p.id, p.issue_id, p.kind, p.hidden, p.source, ep.episode_id, ep.ord
+            FROM page p LEFT JOIN episode_page ep ON ep.page_id = p.id
+            WHERE p.id IN (' . implode(',', $pageIds) . ')');
+    }
+
+    private function setKind(string $in, PageKind $kind): void
+    {
+        if ($kind === PageKind::Story) {
+            throw new \InvalidArgumentException('To put a page in a story, move it to that story.');
+        }
+        $this->pdo->prepare("UPDATE page SET kind = ?, source = 'manual' WHERE id IN ($in)")->execute([$kind->value]);
+        $this->pdo->exec("DELETE FROM episode_page WHERE page_id IN ($in)");
+    }
+
+    /**
+     * Each page joins the arc's episode for its own issue, created if needed, in scan order (ord = page position).
+     * @return list<int> ids of episodes created
+     */
+    private function assign(array $pages, int $arcId): array
+    {
+        $arc = Db::one($this->pdo, 'SELECT a.id, s.imprint_id FROM arc a JOIN series s ON s.id = a.series_id WHERE a.id = ?', [$arcId])
+            ?? throw new \InvalidArgumentException('Choose a story to move the pages to.');
+        $created = [];
+        $find = $this->pdo->prepare('SELECT id FROM episode WHERE arc_id = ? AND issue_id = ?');
+        foreach ($pages as $p) {
+            $issue = Db::one($this->pdo, 'SELECT imprint_id FROM issue WHERE id = ?', [$p['issue_id']]);
+            if ((int) $issue['imprint_id'] !== (int) $arc['imprint_id']) {
+                throw new \InvalidArgumentException('Pages can only move to a story in the same title.');
+            }
+            $find->execute([$arcId, $p['issue_id']]);
+            $episodeId = $find->fetchColumn();
+            if ($episodeId === false) {
+                $this->pdo->prepare("INSERT INTO episode (arc_id, issue_id, source) VALUES (?, ?, 'manual')")
+                    ->execute([$arcId, $p['issue_id']]);
+                $episodeId = $created[] = (int) $this->pdo->lastInsertId();
+            }
+            $this->pdo->prepare('DELETE FROM episode_page WHERE page_id = ?')->execute([$p['id']]);
+            $this->pdo->prepare('INSERT INTO episode_page (episode_id, page_id, ord)
+                SELECT ?, id, pos FROM page WHERE id = ?')->execute([$episodeId, $p['id']]);
+        }
+        $in = implode(',', array_column($pages, 'id'));
+        $this->pdo->exec("UPDATE page SET kind = 'story', source = 'manual' WHERE id IN ($in)");
+        return $created;
+    }
+
+    /**
+     * The story called "$series : $title" in an issue's title, made if it doesn't exist. A new series or story is
+     * source = 'manual', so imports leave it alone; an empty one is pruned by the next import once no edit names it.
+     */
+    private function story(int $issueId, string $series, string $title): int
+    {
+        $series = trim(preg_replace('/\s+/', ' ', $series));
+        $title = trim(preg_replace('/\s+/', ' ', $title)) ?: Importer::UNTITLED;
+        if (mb_strlen($series) > 100 || mb_strlen($title) > 200) {
+            throw new \InvalidArgumentException('That name is too long.');
+        }
+        $imprintId = (int) Db::one($this->pdo, 'SELECT imprint_id FROM issue WHERE id = ?', [$issueId])['imprint_id'];
+        $seriesId = Db::one($this->pdo, 'SELECT id FROM series WHERE imprint_id = ? AND name = ? COLLATE NOCASE',
+            [$imprintId, $series])['id'] ?? null;
+        if ($seriesId === null) {
+            $code = Importer::seriesCode(null, $series);
+            if ($code === '') {
+                throw new \InvalidArgumentException('Give the series a name with letters or numbers in it.');
+            }
+            $this->pdo->prepare("INSERT INTO series (imprint_id, code, name, sort_name, source) VALUES (?, ?, ?, ?, 'manual')
+                ON CONFLICT (imprint_id, code) DO NOTHING")
+                ->execute([$imprintId, $code, $series, mb_strtolower(preg_replace('/^(the|a|an)\s+/i', '', $series))]);
+            $seriesId = Db::one($this->pdo, 'SELECT id FROM series WHERE imprint_id = ? AND code = ?', [$imprintId, $code])['id'];
+        }
+        $arcId = Db::one($this->pdo, 'SELECT id FROM arc WHERE series_id = ? AND title = ? COLLATE NOCASE',
+            [$seriesId, $title])['id'] ?? null;
+        if ($arcId === null) {
+            $this->pdo->prepare("INSERT INTO arc (series_id, title, source) VALUES (?, ?, 'manual')")->execute([$seriesId, $title]);
+            $arcId = $this->pdo->lastInsertId();
+        }
+        return (int) $arcId;
+    }
+
+    /** The story a page is in, 0 if none. */
+    public function arcOf(int $pageId): int
+    {
+        return (int) (Db::one($this->pdo, 'SELECT e.arc_id FROM episode_page ep JOIN episode e ON e.id = ep.episode_id
+            WHERE ep.page_id = ?', [$pageId])['arc_id'] ?? 0);
+    }
+
+    /** Episodes left with no pages are removed (so arcs don't count them as held). @return list<array> their rows */
+    private function dropEmptyEpisodes(array $issueIds): array
+    {
+        $in = implode(',', array_map('intval', $issueIds));
+        $empty = Db::all($this->pdo, "SELECT * FROM episode WHERE issue_id IN ($in)
+            AND id NOT IN (SELECT episode_id FROM episode_page)");
+        if ($empty) {
+            $this->pdo->exec('DELETE FROM episode WHERE id IN (' . implode(',', array_column($empty, 'id')) . ')');
+        }
+        return $empty;
+    }
+}

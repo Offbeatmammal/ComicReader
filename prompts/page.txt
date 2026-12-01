@@ -1,0 +1,24 @@
+You are cataloguing a scanned comic book. Look at this one page.
+
+{{stories}}
+
+Answer with a JSON object and nothing else:
+{"kind": "...", "starts_story": true or false, "series": "...", "title": "...", "part": "..."}
+
+kind is one of:
+- "story": a page of a comic strip
+- "cover": the front or back cover
+- "ad": an advertisement
+- "editorial": a letters page, contents page, news, or a notice from the publisher
+- "text": a page of prose, such as a text story or an article
+- "pinup": a full-page picture that is not part of a story
+
+starts_story is true when this is the first page of a story: it shows the story's title, usually with a credit box
+or a large opening panel.
+
+series is the name of the strip or feature as printed on the page, and title is the story's own title if it has one.
+Titles are usually at the top of a story's first page, but may run down the side of the page, sit in a banner at
+the bottom, or be in the last panel. The comic's own name, on its cover or at the top of every page, is not a
+series. Copy the words as printed, and never guess a name: use "" for anything that is not on the page.
+
+part is the episode, part or chapter number if one is printed, otherwise "".

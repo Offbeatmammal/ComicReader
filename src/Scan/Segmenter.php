@@ -1,0 +1,367 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ComicReader\Scan;
+
+use ComicReader\Contents\Story;
+
+/**
+ * Splits an issue's pages into stories.
+ *
+ * With a contents list, a dynamic programme tries every way of cutting the pages into runs, each run either one of
+ * the expected stories or an unknown one, and keeps the best-scoring cut: credit boxes and title words mark starts,
+ * "the end" and "next issue" mark ends, and runs close to a story's expected length score higher. Pages may also be
+ * left out as adverts or editorial. Without a contents list the same search runs with unknown stories only.
+ *
+ * Flags put an issue in the review queue; notes are kept for reference. The flag texts are read by Review::kindOf().
+ */
+final class Segmenter
+{
+    private const int BEAM = 512;           // best partial cuts kept per page; exact for up to 9 expected stories
+    private const float DEFAULT_LENGTH = 6.0;
+    private const float SINGLE_RUN_PROSE = 2.5;
+
+    /** @var list<Page> pages still to place, in order */
+    private array $items = [];
+    /** @var list<array{episode: ?int, pages: float, estimated: bool}> */
+    private array $expected = [];
+    private array $start = [];
+    private array $strong = [];
+    private array $end = [];
+    private array $scores = [];
+
+    /**
+     * @param list<Page> $pages already measured (Features::measure())
+     * @param list<Story> $stories expected stories in print order; [] when there is no contents list
+     */
+    public function __construct(private readonly array $pages, private readonly array $stories, private readonly int $number) {}
+
+    /**
+     * Every story page belongs to the one story: for runs where each issue is an episode of a single story.
+     * Prose detection relies on capital-letter lettering, so for runs lettered in mixed case nothing is dropped.
+     * @return array{groups: list<array>, flags: list<string>, notes: list<string>}
+     */
+    public function singleStory(): array
+    {
+        $lower = array_map(fn(Page $p) => $p->lowerCase, array_filter($this->pages, fn(Page $p) => $p->wordCount > 20));
+        sort($lower);
+        $caps = !$lower || $lower[intdiv(count($lower), 2)] < 0.2;
+        $story = [];
+        $live = false;
+        foreach ($this->pages as $p) {
+            $p->kind = match (true) {
+                $p->small || $p->scannerName => 'scanner',
+                !$live => 'cover',
+                $caps && $p->nonStory >= self::SINGLE_RUN_PROSE && $p->unreadable === null => 'nonstory',
+                default => 'story',
+            };
+            $live = $live || $p->kind !== 'scanner';
+            if ($p->kind === 'story') {
+                $p->story = 0;
+                $p->group = 0;
+                $story[] = $p->index;
+            }
+        }
+        return ['groups' => $story ? [['pages' => $story, 'story' => 0, 'episode' => $this->number]] : [],
+            'flags' => [], 'notes' => $caps ? [] : ['mixed-case lettering: adverts not detected']];
+    }
+
+    /** @return array{groups: list<array>, flags: list<string>, notes: list<string>} */
+    public function segment(): array
+    {
+        foreach ($this->pages as $p) {
+            $p->kind = $p->small || $p->scannerName ? 'scanner' : null;
+            $p->story = $p->group = null;
+        }
+        $first = array_find($this->pages, fn(Page $p) => $p->kind === null);
+        if ($first !== null && !in_array(true, $first->hintMatch, true)) {
+            $first->kind = 'cover';
+        }
+        $this->items = array_values(array_filter($this->pages, fn(Page $p) => $p->kind === null));
+        $this->expected = array_map($this->expectedFor(...), $this->stories);
+        $this->evidence();
+
+        $groups = $this->search();
+        $taken = $this->repair($groups);
+        return $this->label($groups, $taken);
+    }
+
+    /** Episode number and expected page count of a story in this issue. */
+    private function expectedFor(Story $s): array
+    {
+        $episode = $s->part;
+        if ($episode === null && $s->first !== null && $s->last !== null) {
+            $run = array_values(array_diff(range($s->first, $s->last), $s->skip));
+            $at = array_search($this->number, $run, true);
+            $episode = $at !== false && ($s->episodes === null || $s->episodes === count($run)) ? $at + 1 : null;
+        }
+        if ($s->pages !== null) {
+            return ['episode' => $episode, 'pages' => (float) $s->pages, 'estimated' => false];
+        }
+        $known = array_filter(array_map(fn(Story $o) => $o->pages, $this->stories));
+        sort($known);
+        return ['episode' => $episode, 'pages' => (float) ($known[intdiv(count($known), 2)] ?? self::DEFAULT_LENGTH), 'estimated' => true];
+    }
+
+    /** Start and end evidence per page. */
+    private function evidence(): void
+    {
+        foreach ($this->items as $k => $p) {
+            $score = $strong = 0.0;
+            if ($p->credits) {
+                $score += 1.5 + min($p->credits, 3) * 0.3; // credit boxes are not always on the first page
+            }
+            if ($p->hint !== '' && in_array(true, $p->hintMatch, true) && ($k === 0 || Features::norm($this->items[$k - 1]->hint) !== Features::norm($p->hint))) {
+                $strong += 3.0;
+            }
+            if ($p->spread) {
+                $score += 0.5;
+            }
+            $this->start[$k] = $score + $strong;
+            $this->strong[$k] = $strong;
+            $this->end[$k] = $p->end ? 3.0 : 0.0;
+        }
+    }
+
+    /** @return list<array{pages: list<int>, story: ?int}> the best cut, as runs of page indexes */
+    private function search(): array
+    {
+        $n = count($this->items);
+        $maxLength = max([14, ...array_map(fn(array $x) => (int) $x['pages'] + 3, array_filter($this->expected, fn(array $x) => !$x['estimated']))]);
+        $best = array_fill(0, $n + 1, []);
+        $best[0][0] = [0.0, null];
+        for ($i = 0; $i < $n; $i++) {
+            if (count($best[$i]) > self::BEAM) {
+                uasort($best[$i], fn(array $a, array $b) => $b[0] <=> $a[0]);
+                $best[$i] = array_slice($best[$i], 0, self::BEAM, true);
+            }
+            $page = $this->items[$i];
+            foreach ($best[$i] as $mask => [$score]) {
+                // leave page i out as non-story
+                $v = $score + $page->nonStory - 1.2 - (in_array(true, $page->hintMatch, true) ? 4.0 : 0.0);
+                if ($v > ($best[$i + 1][$mask][0] ?? -INF)) {
+                    $best[$i + 1][$mask] = [$v, [$i, $mask, null, false]];
+                }
+                for ($k = $i + 1; $k <= min($n, $i + $maxLength); $k++) {
+                    foreach ([null, ...array_keys($this->stories)] as $story) {
+                        if ($story !== null && $mask & (1 << $story)) {
+                            continue;
+                        }
+                        $v = $score + $this->runScore($i, $k, $story);
+                        $next = $story === null ? $mask : $mask | (1 << $story);
+                        if ($v > ($best[$k][$next][0] ?? -INF)) {
+                            $best[$k][$next] = [$v, [$i, $mask, $story, true]];
+                        }
+                    }
+                }
+            }
+        }
+        $mask = array_key_first($best[$n]) ?? 0;
+        foreach ($best[$n] as $m => [$score]) {
+            if ($score > $best[$n][$mask][0]) {
+                $mask = $m;
+            }
+        }
+        $groups = [];
+        for ($k = $n; $k > 0;) {
+            [$i, $prev, $story, $isRun] = $best[$k][$mask][1];
+            if ($isRun) {
+                $groups[] = ['pages' => array_map(fn(Page $p) => $p->index, array_slice($this->items, $i, $k - $i)), 'story' => $story];
+            } else {
+                $this->items[$i]->kind = 'nonstory';
+            }
+            [$k, $mask] = [$i, $prev];
+        }
+        return array_reverse($groups);
+    }
+
+    /** How good pages items[j..k-1] are as one story (an expected one, or null for an unknown one). */
+    private function runScore(int $j, int $k, ?int $story): float
+    {
+        return $this->scores["$j,$k,$story"] ??= $this->computeRunScore($j, $k, $story);
+    }
+
+    private function computeRunScore(int $j, int $k, ?int $story): float
+    {
+        $run = array_slice($this->items, $j, $k - $j);
+        $length = array_sum(array_map(fn(Page $p) => $p->length(), $run));
+        $score = $this->start[$j] + $this->end[$k - 1];
+        if ($j === 0 || $this->end[$j - 1] > 0) {
+            $score += 1.5;
+        }
+        for ($t = $j + 1; $t < $k; $t++) {
+            $score -= 1.2 * $this->strong[$t] + 0.35 * ($this->start[$t] - $this->strong[$t]);
+        }
+        for ($t = $j; $t < $k - 1; $t++) {
+            $score -= 1.2 * $this->end[$t];
+        }
+        foreach ($run as $p) {
+            $score -= $p->nonStory > 0 ? 0.9 * $p->nonStory : 0.4 * $p->nonStory; // story-like pages add a little
+        }
+        if ($story === null) {
+            $score -= $this->stories ? 5.0 : 1.0;
+            if (!$this->start[$j] && !$this->end[$k - 1]) {
+                $score -= 2.0; // an unknown story should still look like a story
+            }
+            return $score;
+        }
+        $own = array_sum(array_map(fn(Page $p) => $p->match[$story], $run));
+        $other = 0;
+        foreach (array_keys($this->stories) as $o) {
+            if ($o !== $story) {
+                $other = max($other, array_sum(array_map(fn(Page $p) => $p->match[$o], $run)));
+            }
+        }
+        $score += 0.6 * $own - 0.3 * $other;
+        $named = count(array_filter($run, fn(Page $p) => $p->hintMatch[$story]));
+        $foreign = count(array_filter($run, fn(Page $p) => !$p->hintMatch[$story] && in_array(true, $p->hintMatch, true)));
+        $score += ($named ? 3.0 : 0.0) + 1.5 * $named - 5.0 * $foreign;
+        $diff = abs($length - $this->expected[$story]['pages']);
+        $weight = $this->expected[$story]['estimated'] ? 0.5 : 1.0;
+        return $score - $weight * (max($diff - 0.5, 0) + 0.8 * max($diff - 2, 0)) + 6.0;
+    }
+
+    /**
+     * Trim prose pages (letters, text features) glued to either end of a story longer than expected, then let a story
+     * at least a page short take back a left-out neighbour that looks like a comic page.
+     * @return array<int, list<int>> group => pages taken back (each is flagged: about 1 in 5 is an advert)
+     */
+    private function repair(array &$groups): array
+    {
+        $byIndex = [];
+        foreach ($this->pages as $p) {
+            $byIndex[$p->index] = $p;
+        }
+        $length = fn(array $g) => array_sum(array_map(fn(int $i) => $byIndex[$i]->length(), $g['pages']));
+        $prose = fn(Page $p) => $p->lowerCase >= 0.8 && $p->wordCount >= 100;
+        foreach ($groups as &$g) {
+            if ($g['story'] === null) {
+                continue;
+            }
+            while (count($g['pages']) > 1 && $length($g) > $this->expected[$g['story']]['pages'] + 0.5) {
+                if ($prose($byIndex[$g['pages'][0]])) {
+                    $byIndex[array_shift($g['pages'])]->kind = 'nonstory';
+                } elseif ($prose($byIndex[end($g['pages'])])) {
+                    $byIndex[array_pop($g['pages'])]->kind = 'nonstory';
+                } else {
+                    break;
+                }
+            }
+        }
+        unset($g);
+
+        $order = array_map(fn(Page $p) => $p->index, $this->items);
+        $position = array_flip($order);
+        $used = array_fill_keys(array_merge(...array_column($groups, 'pages') ?: [[]]), true);
+        $comic = fn(Page $p) => !$p->editorialBody && !$p->promo && $p->lowerCase < 0.3 && $p->wordCount < 200
+            && !$p->small && !$p->scannerName && !in_array(true, $p->hintMatch, true);
+        $taken = [];
+        foreach ($groups as $gi => &$g) {
+            if ($g['story'] === null || $this->expected[$g['story']]['estimated']) {
+                continue;
+            }
+            $target = $this->expected[$g['story']]['pages'];
+            foreach ([1, -1] as $side) { // the page after first: a story's last page is the one usually lost
+                $have = $length($g);
+                $edge = $side === 1 ? end($g['pages']) : $g['pages'][0];
+                $candidate = $order[$position[$edge] + $side] ?? null;
+                if ($have > $target - 1 || $candidate === null || isset($used[$candidate]) || !$comic($byIndex[$candidate])
+                    || abs($have + $byIndex[$candidate]->length() - $target) >= abs($have - $target)) {
+                    continue;
+                }
+                if ($side === 1) {
+                    $g['pages'][] = $candidate;
+                } else {
+                    array_unshift($g['pages'], $candidate);
+                }
+                $used[$candidate] = true;
+                $taken[$gi][] = $candidate;
+            }
+        }
+        return $taken;
+    }
+
+    /** Mark pages with their story, and say what looks wrong. */
+    private function label(array $groups, array $taken): array
+    {
+        $byIndex = [];
+        foreach ($this->pages as $p) {
+            $byIndex[$p->index] = $p;
+        }
+        $position = array_flip(array_map(fn(Page $p) => $p->index, $this->items));
+        $flags = $notes = [];
+        foreach ($groups as $gi => &$g) {
+            $s = $g['story'];
+            foreach ($g['pages'] as $i) {
+                $byIndex[$i]->kind = 'story';
+                $byIndex[$i]->story = $s;
+                $byIndex[$i]->group = $gi;
+            }
+            [$a, $b] = [$g['pages'][0], end($g['pages'])];
+            [$ja, $jb] = [$position[$a], $position[$b]];
+            $startEvidence = $this->start[$ja] > 0 || $ja === 0 || $this->end[$ja - 1] > 0;
+            $endEvidence = $this->end[$jb] > 0 || ($this->start[$jb + 1] ?? 0) > 0;
+            $length = array_sum(array_map(fn(int $i) => $byIndex[$i]->length(), $g['pages']));
+            $g['episode'] = null;
+            if ($s === null) {
+                $flags[] = "unknown story at pages $a-$b";
+            } else {
+                $x = $this->expected[$s];
+                $g['episode'] = $x['episode'];
+                $diff = abs($length - $x['pages']);
+                $message = sprintf('%s has %dp, expected ~%.0f', $this->stories[$s]->seriesCode(), $length, $x['pages']);
+                if (!$x['estimated'] && $diff >= 2) {
+                    $flags[] = $message;
+                } elseif ($diff >= 1) {
+                    $notes[] = $message;
+                }
+            }
+            foreach ($taken[$gi] ?? [] as $i) {
+                $flags[] = "page $i taken back into " . ($s === null ? 'a story' : $this->stories[$s]->seriesCode());
+            }
+            if (!$startEvidence && !$endEvidence) {
+                $named = $s !== null && array_any($g['pages'], fn(int $i) => $byIndex[$i]->match[$s] > 0 || $byIndex[$i]->hintMatch[$s]);
+                $off = $s !== null && !$this->expected[$s]['estimated'] && abs($length - $this->expected[$s]['pages']) >= 1;
+                if ($s !== null && ($off || !$named)) {
+                    $flags[] = "weak boundaries at pages $a-$b";
+                } else {
+                    $notes[] = "weak boundaries at pages $a-$b";
+                }
+            }
+        }
+        unset($g);
+
+        $used = array_filter(array_column($groups, 'story'), fn(?int $s) => $s !== null);
+        foreach ($this->stories as $e => $story) {
+            if (!in_array($e, $used, true)) {
+                if ($story->optional) {
+                    $notes[] = "missing {$story->seriesCode()} ({$story->title})";
+                } else {
+                    $flags[] = "missing {$story->seriesCode()} ({$story->title})";
+                }
+            }
+        }
+        $isStory = fn(int $t) => ($this->items[$t] ?? null)?->kind === 'story';
+        foreach ($this->items as $t => $p) {
+            if ($p->kind === 'nonstory' && $p->nonStory < 0.5) {
+                $comic = !$p->editorial && $p->lowerCase < 0.3 && $p->wordCount < 200;
+                if ($comic && ($isStory($t - 1) || $isStory($t + 1))) {
+                    $flags[] = "page {$p->index} dropped without evidence";
+                } else {
+                    $notes[] = "page {$p->index} dropped without evidence";
+                }
+            }
+            if ($p->kind === 'story' && $p->nonStory >= 2.5) {
+                $edge = !$isStory($t - 1) || !$isStory($t + 1) || $this->items[$t - 1]->group !== $p->group
+                    || $this->items[$t + 1]->group !== $p->group;
+                if ($p->nonStory >= 3.5 && $edge) {
+                    $flags[] = "page {$p->index} looks like non-story but kept";
+                } else {
+                    $notes[] = "page {$p->index} looks like non-story but kept";
+                }
+            }
+        }
+        return ['groups' => $groups, 'flags' => $flags, 'notes' => $notes];
+    }
+}

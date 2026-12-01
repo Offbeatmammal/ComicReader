@@ -1,0 +1,317 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ComicReader\Scan;
+
+use ComicReader\Config;
+use ComicReader\Images;
+use ComicReader\Contents\Story;
+use ComicReader\Imprint;
+
+/**
+ * Scans one imprint's library folder: unpacks each issue, reads its pages (OCR), splits them into stories, asks the
+ * model about anything doubtful, and writes {index}/issues/NNNN.json for the importer, with thumbnails beside it.
+ *
+ * An issue is scanned again only when its file changes or the scanner itself does (version()), and OCR is cached,
+ * so a nightly run over a large library takes minutes once the first scan is done.
+ */
+final class Scanner
+{
+    private const int THUMB_WIDTH = 240;
+
+    /** @var callable(string): void */
+    private $log;
+
+    public function __construct(
+        private readonly Imprint $imprint,
+        private readonly Archive $archive,
+        private readonly TextReader $ocr,
+        private readonly ?PageJudge $judge = null,
+        private readonly string $prompt = '',
+        ?callable $log = null,
+    ) {
+        $this->log = $log ?? static fn(string $m) => null;
+    }
+
+    /** A scanner set up from config.php: Tesseract for OCR, and Ollama for the second pass when it is configured. */
+    public static function fromConfig(Config $config, Imprint $imprint, bool $useModel = true, ?callable $log = null): self
+    {
+        $judge = $useModel && $config->ollama !== null
+            ? new Ollama($config->ollama['url'] ?? 'http://127.0.0.1:11434', $config->ollama['model'],
+                $config->ollama['timeout'] ?? 300, $config->ollama['options'] ?? ['temperature' => 0])
+            : null;
+        $prompt = $judge === null ? '' : (string) file_get_contents($config->prompt);
+        return new self($imprint, new Archive($config->bsdtar, $config->pdftoppm),
+            new Tesseract($config->tesseract, $config->ocrLanguage), $judge, $prompt, $log);
+    }
+
+    /**
+     * @param list<int>|null $only issue numbers to scan, or null for all
+     * @return array{scanned: int, unchanged: int, review: int, errors: list<string>}
+     */
+    public function run(bool $force = false, ?array $only = null): array
+    {
+        $files = self::files($this->imprint);
+        if ($only !== null) {
+            $files = array_intersect_key($files, array_flip($only));
+        }
+        $result = ['scanned' => 0, 'unchanged' => 0, 'review' => 0, 'errors' => []];
+        $progress = ['stage' => 'scanning', 'done' => 0, 'total' => count($files), 'started' => time(), 'errors' => 0];
+        $this->progress($progress);
+        foreach ($files as $number => $file) {
+            try {
+                if (!$force && !$this->changed($number, $file)) {
+                    $result['unchanged']++;
+                } else {
+                    $issue = $this->scan($number, $file);
+                    $result['scanned']++;
+                    ($this->log)(sprintf('%s %s: %d pages, %s', $this->imprint->code, $number, count($issue['pages']),
+                        $issue['flags'] ? count($issue['flags']) . ' flags' : 'ok'));
+                }
+            } catch (\Throwable $e) {
+                $result['errors'][] = "$file: {$e->getMessage()}";
+                $progress['errors']++;
+                ($this->log)("$file: ERROR {$e->getMessage()}");
+            }
+            $progress['done']++;
+            $this->progress($progress);
+        }
+        foreach (glob($this->imprint->index . '/issues/*.json') ?: [] as $path) {
+            $result['review'] += (int) (json_decode((string) file_get_contents($path), true)['status'] === 'review');
+        }
+        $this->progress(['stage' => 'finished', 'review' => $result['review']] + $progress);
+        return $result;
+    }
+
+    /**
+     * The issues in the library: issue number => path relative to the library folder. Numbers come from the file
+     * names (the last number outside brackets), or from lines "file name = number" in {index}/issues.txt.
+     * @return array<int, string>
+     */
+    public static function files(Imprint $imprint): array
+    {
+        $root = $imprint->library;
+        if (!is_dir($root)) {
+            throw new \RuntimeException("Library folder not found: $root");
+        }
+        $fixed = [];
+        foreach (@file($imprint->index . '/issues.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+            if (preg_match('/^(.+?)\s*=\s*(\d+)\s*$/', $line, $m)) {
+                $fixed[$m[1]] = (int) $m[2];
+            }
+        }
+        $files = [];
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS)) as $f) {
+            if (!in_array(strtolower($f->getExtension()), Archive::EXTENSIONS, true) || str_starts_with($f->getFilename(), '.')) {
+                continue;
+            }
+            $number = $fixed[$f->getFilename()] ?? self::numberOf($f->getFilename(), $imprint->numbering);
+            if ($number !== null) {
+                $files[$number] ??= substr($f->getPathname(), strlen($root) + 1);
+            }
+        }
+        ksort($files);
+        return $files;
+    }
+
+    public static function numberOf(string $file, string $numbering = 'plain'): ?int
+    {
+        $stem = (string) preg_replace('/\([^)]*\)|\[[^]]*\]/', ' ', pathinfo($file, PATHINFO_FILENAME));
+        if ($numbering === 'volume' && preg_match('/\bv(?:ol(?:ume)?)?\.?\s*(\d+)\D+(\d+)/i', $stem, $m)) {
+            return (int) $m[1] * 1000 + (int) $m[2];
+        }
+        return preg_match_all('/\d+/', $stem, $m) ? (int) end($m[0]) : null;
+    }
+
+    /**
+     * The one story of a single-story run, from its file name: "Star Patrol - The Lost Moon 03.cbz" is series Star
+     * Patrol, story The Lost Moon, so stories of one character in separate runs read on from each other.
+     */
+    public static function storyFromName(string $file): Story
+    {
+        $stem = pathinfo($file, PATHINFO_FILENAME);
+        $stem = trim((string) preg_replace('/\([^)]*\)|\[[^]]*\]|[\s_-]*(?:(?:v|vol|no|issue|#)\.?\s*)?\d+\s*$/i', '', $stem));
+        if ($stem === strtolower($stem)) {
+            $stem = ucwords(str_replace(['_', '-'], ' ', $stem));
+        }
+        if (preg_match('/^(.+?)\s+-\s+(.+)$/', $stem, $m)) {
+            return new Story($m[1], $m[2]);
+        }
+        if (preg_match('/^(.+?)\s+((?:19|20)\d\d)$/', $stem, $m)) {
+            return new Story($m[1], "$m[1] ($m[2])");
+        }
+        return new Story($stem ?: 'Untitled', $stem ?: 'Untitled');
+    }
+
+    /** Has the file, or the scanner, changed since the issue was last scanned? */
+    private function changed(int $number, string $file): bool
+    {
+        $old = json_decode((string) @file_get_contents($this->path('issues', $number, 'json')), true);
+        $path = $this->imprint->library . '/' . $file;
+        return !is_array($old) || $old['file'] !== $file || $old['size'] !== filesize($path)
+            || $old['mtime'] !== filemtime($path) || ($old['version'] ?? '') !== $this->version();
+    }
+
+    /** Changes with the scanner's code and the prompt, so changing either re-classifies every issue. */
+    public function version(): string
+    {
+        $code = implode('', array_map('file_get_contents', glob(__DIR__ . '/*.php') ?: []));
+        return substr(sha1($code . ($this->judge?->model() ?? '') . $this->prompt), 0, 12);
+    }
+
+    /** Scan one issue and write its index file. */
+    public function scan(int $number, string $file): array
+    {
+        $path = $this->imprint->library . '/' . $file;
+        $dir = sys_get_temp_dir() . '/comicreader-scan-' . bin2hex(random_bytes(6));
+        mkdir($dir, 0700);
+        try {
+            $pages = $this->read($number, $file, $path, $dir);
+            $stories = $this->imprint->contents?->stories($number);
+            $many = $this->imprint->stories === 'many';
+            $expected = $many ? $stories ?? [] : [$stories[0] ?? self::storyFromName($file)];
+            Features::measure($pages, $expected);
+            $segmenter = new Segmenter($pages, $expected, $number);
+            $result = $many ? $segmenter->segment() : $segmenter->singleStory();
+            if ($many && $stories === null && $this->imprint->contents !== null) {
+                $result['flags'][] = 'no contents list';
+            }
+            foreach ($pages as $p) {
+                if ($p->unreadable !== null) {
+                    $result['flags'][] = "page {$p->index} unreadable ({$p->unreadable})";
+                }
+            }
+            $suggestions = [];
+            $version = $this->version();
+            if ($this->judge !== null && $result['flags']) {
+                $reviewer = new Reviewer($this->judge, $this->prompt, $this->path('answers', $number, 'json'));
+                $suggestions = $reviewer->review($pages, $expected, $result, $dir);
+                if ($reviewer->stopped) {
+                    $version = ''; // try the model again on the next run
+                }
+            }
+        } finally {
+            self::remove($dir);
+        }
+        $suggestionFile = $this->path('suggestions', $number, 'txt');
+        if ($suggestions) {
+            self::write($suggestionFile, implode("\n", $suggestions) . "\n");
+        } elseif (is_file($suggestionFile)) {
+            unlink($suggestionFile);
+        }
+        $issue = [
+            'number' => $number, 'file' => $file, 'size' => filesize($path), 'mtime' => filemtime($path),
+            'version' => $version, 'status' => $result['flags'] ? 'review' : 'auto',
+            'flags' => array_values($result['flags']), 'notes' => $result['notes'],
+            'contents' => $stories === null ? null : array_map(fn(Story $s) => $s->toArray(), $stories),
+            'pages' => array_map(fn(Page $p) => $this->pageRow($p, $expected, $result['groups']), $pages),
+        ];
+        self::write($this->path('issues', $number, 'json'), json_encode($issue, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        return $issue;
+    }
+
+    /**
+     * Unpack, measure, thumbnail and OCR every page. OCR is kept per issue, keyed by page name, and thrown away
+     * when the file changes.
+     * @return list<Page>
+     */
+    private function read(int $number, string $file, string $path, string $dir): array
+    {
+        $cacheFile = $this->path('ocr', $number, 'json');
+        $cache = json_decode((string) @file_get_contents($cacheFile), true);
+        $source = [$file, filesize($path)];
+        if (!is_array($cache) || $cache['source'] !== $source) {
+            $cache = ['source' => $source, 'pages' => []];
+        }
+        $pages = [];
+        foreach ($this->archive->unpack($path, $dir) as $i => $name) {
+            $image = "$dir/$name";
+            $size = @getimagesize($image);
+            [$w, $h] = $size ? [$size[0], $size[1]] : [$pages[$i - 1]->width ?? 1000, $pages[$i - 1]->height ?? 1400];
+            $page = new Page($i, $name, $w, $h, $w > $h * 1.05, unreadable: $size ? null : 'not an image');
+            try {
+                $cache['pages'][$name] ??= array_map(fn(Word $w) => $w->toArray(), $this->ocr->read($image, $page->spread));
+                $this->thumb($image, $this->thumbPath($number, $i));
+            } catch (\Throwable $e) { // one bad page must not lose the issue
+                $cache['pages'][$name] ??= [];
+                $page->unreadable ??= $e->getMessage();
+            }
+            $page->words = array_map(Word::fromArray(...), $cache['pages'][$name]);
+            $pages[] = $page;
+        }
+        self::write($cacheFile, json_encode($cache, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        return $pages;
+    }
+
+    /** @param list<Story> $expected */
+    private function pageRow(Page $p, array $expected, array $groups): array
+    {
+        $group = $p->kind === 'story' && $p->group !== null ? $groups[$p->group] : null;
+        $story = $p->story !== null ? $expected[$p->story] : null;
+        $named = $group !== null && $story === null && isset($group['series']);
+        return [
+            'i' => $p->index, 'name' => $p->name, 'thumb' => sprintf('%03d.jpg', $p->index),
+            'w' => $p->width, 'h' => $p->height, 'spread' => $p->spread, 'kind' => $p->kind ?? 'nonstory',
+            'series_code' => $story?->seriesCode() ?? ($named ? Story::codeFor($group['series']) : null),
+            'series' => $story?->series ?? ($named ? $group['series'] : null),
+            'arc' => $story?->title ?? ($named ? $group['title'] : null),
+            'episode' => $group['episode'] ?? null,
+            'group' => $p->kind === 'story' ? $p->group : null,
+            'source' => $named && ($group['guess'] ?? false) ? 'guess' : 'auto',
+        ];
+    }
+
+    private function thumb(string $image, string $out): void
+    {
+        if (is_file($out)) {
+            return;
+        }
+        $src = @imagecreatefromstring((string) file_get_contents($image));
+        if ($src === false) {
+            throw new \RuntimeException('not an image GD can read');
+        }
+        ob_start();
+        imagejpeg(Images::scale($src, self::THUMB_WIDTH), null, 72);
+        self::write($out, (string) ob_get_clean());
+    }
+
+    private function thumbPath(int $number, int $index): string
+    {
+        return $this->imprint->thumbPath($number, sprintf('%03d.jpg', $index));
+    }
+
+    private function path(string $folder, int $number, string $extension): string
+    {
+        return sprintf('%s/%s/%04d.%s', $this->imprint->index, $folder, $number, $extension);
+    }
+
+    private function progress(array $p): void
+    {
+        $p['updated'] = time();
+        $elapsed = $p['updated'] - $p['started'];
+        $p['minutes_left'] = $p['done'] && $p['stage'] !== 'finished'
+            ? (int) ceil($elapsed / $p['done'] * ($p['total'] - $p['done']) / 60) : 0;
+        self::write($this->imprint->index . '/progress.json', json_encode($p));
+    }
+
+    private static function write(string $path, string $bytes): void
+    {
+        if (!is_dir(dirname($path))) {
+            mkdir(dirname($path), 0775, true);
+        }
+        $tmp = $path . '.tmp';
+        file_put_contents($tmp, $bytes);
+        rename($tmp, $path);
+    }
+
+    private static function remove(string $dir): void
+    {
+        $items = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST);
+        foreach ($items as $item) {
+            $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+        }
+        rmdir($dir);
+    }
+}

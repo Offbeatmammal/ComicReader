@@ -1,0 +1,12 @@
+[Unit]
+Description=Comic Reader: scan for new issues, import, tidy up and back up
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+ExecStart=/usr/bin/php /var/www/comicreader/bin/nightly.php
+# OCR keeps every core busy; leave room for the website
+Nice=10
+CPUQuota=50%

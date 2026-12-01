@@ -1,0 +1,4 @@
+/config.php
+/config.local.php
+/var/
+.DS_Store

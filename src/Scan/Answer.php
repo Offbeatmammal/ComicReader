@@ -1,0 +1,51 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ComicReader\Scan;
+
+/** What the model said about one page. Models drift from the asked-for JSON, so reading it is forgiving. */
+final readonly class Answer
+{
+    public const array KINDS = ['story', 'cover', 'ad', 'editorial', 'text', 'pinup'];
+
+    public function __construct(
+        public string $kind,
+        public bool $startsStory = false,
+        public string $series = '',
+        public string $title = '',
+        public string $part = '',
+    ) {}
+
+    public static function fromArray(array $a): self
+    {
+        $kind = strtolower(trim((string) ($a['kind'] ?? '')));
+        $kind = match ($kind) {
+            'advert', 'advertisement', 'ads' => 'ad',
+            'letters', 'contents', 'news' => 'editorial',
+            'prose', 'article' => 'text',
+            'pin-up', 'poster' => 'pinup',
+            default => in_array($kind, self::KINDS, true) ? $kind : 'story',
+        };
+        $text = static fn(mixed $v): string => is_scalar($v) ? trim((string) $v) : '';
+        return new self($kind, filter_var($a['starts_story'] ?? false, FILTER_VALIDATE_BOOLEAN),
+            $text($a['series'] ?? ''), $text($a['title'] ?? ''), $text($a['part'] ?? ''));
+    }
+
+    public function toArray(): array
+    {
+        return ['kind' => $this->kind, 'starts_story' => $this->startsStory, 'series' => $this->series,
+            'title' => $this->title, 'part' => $this->part];
+    }
+
+    public function isStory(): bool
+    {
+        return $this->kind === 'story';
+    }
+
+    /** The name it read, for a new story: the series, else the title. */
+    public function name(): string
+    {
+        return $this->series !== '' ? $this->series : $this->title;
+    }
+}

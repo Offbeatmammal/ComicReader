@@ -1,0 +1,271 @@
+<?php
+
+declare(strict_types=1);
+
+namespace ComicReader;
+
+use PDO;
+use PDOStatement;
+
+/**
+ * Imports the scanner's index files ({index}/issues/NNNN.json) for every configured imprint.
+ * Idempotent: unchanged files are skipped by hash, and pages with source = 'manual' are never overwritten.
+ */
+final class Importer
+{
+    /** Arc title for story pages with a series but no story title. */
+    public const string UNTITLED = '(untitled)';
+
+    /** The code a series is filed under: the contents list's code, or one made from its name. */
+    public static function seriesCode(?string $code, string $name): string
+    {
+        return $code ?? Contents\Story::codeFor($name);
+    }
+
+    /** @var array<string, int> */
+    private array $seriesIds = [];
+    /** @var array<string, int> */
+    private array $arcIds = [];
+    /** @var array<string, PDOStatement> */
+    private array $st = [];
+
+    public function __construct(private readonly PDO $pdo) {}
+
+    /**
+     * @param callable(string):void|null $log
+     * @return array{imported: int, skipped: int, errors: list<string>}
+     */
+    public function run(Config $config, ?callable $log = null): array
+    {
+        $log ??= static fn(string $m) => null;
+        $result = ['imported' => 0, 'skipped' => 0, 'errors' => []];
+        foreach ($config->imprints as $imprint) {
+            $imprintId = $this->upsertImprint($imprint);
+            foreach ($this->indexFiles($imprint) as $number => $path) {
+                try {
+                    $done = $this->importIssue($imprintId, $path);
+                    $result[$done ? 'imported' : 'skipped']++;
+                    if ($done) {
+                        $log(sprintf('%s %04d imported', $imprint->code, $number));
+                    }
+                } catch (\Throwable $e) {
+                    if ($this->pdo->inTransaction()) {
+                        $this->pdo->rollBack();
+                    }
+                    $result['errors'][] = "$path: {$e->getMessage()}";
+                    $log("$path: ERROR {$e->getMessage()}");
+                }
+            }
+        }
+        $result['emptied'] = $this->pruneEmpty();
+        $this->pdo->prepare("INSERT INTO meta(key, value) VALUES ('last_import', ?)
+                             ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            ->execute([json_encode($result + ['at' => gmdate('c')])]);
+        return $result;
+    }
+
+    /**
+     * Drop "other episodes" stories left with no pages (a better scan stopped guessing them), then series left with
+     * no stories. Stories from the contents lists stay even when empty: they show what's missing. A story an edit's
+     * undo could bring back is kept.
+     * @return int stories and series removed
+     */
+    private function pruneEmpty(): int
+    {
+        $arcs = $this->pdo->prepare("DELETE FROM arc WHERE title = ? AND number_from IS NULL
+                AND NOT EXISTS (SELECT 1 FROM episode e WHERE e.arc_id = arc.id)
+                AND NOT EXISTS (SELECT 1 FROM edit_log l WHERE l.payload LIKE '%\"arc_id\":' || arc.id || '%')");
+        $arcs->execute([self::UNTITLED]);
+        $series = $this->pdo->exec('DELETE FROM series WHERE group_id IS NULL
+                AND NOT EXISTS (SELECT 1 FROM arc WHERE arc.series_id = series.id)');
+        // a reading place in a story that's gone would be a dead "Continue reading" card
+        $this->pdo->exec("DELETE FROM bookmark WHERE base LIKE '/read/arc/%'
+                AND CAST(substr(base, 11) AS INTEGER) NOT IN (SELECT id FROM arc)");
+        return $arcs->rowCount() + (int) $series;
+    }
+
+    /** Re-read one issue from the index (after resetToAutomatic()). @return bool false when its index file is gone */
+    public function reimport(Imprint $imprint, int $imprintId, int $number): bool
+    {
+        $path = $this->indexFiles($imprint)[$number] ?? null;
+        return $path !== null && $this->importIssue($imprintId, $path);
+    }
+
+    /** @return array<int, string> issue number => JSON path */
+    private function indexFiles(Imprint $imprint): array
+    {
+        $files = [];
+        foreach (glob($imprint->index . '/issues/[0-9]*.json') ?: [] as $path) {
+            $files[(int) basename($path, '.json')] = $path;
+        }
+        ksort($files);
+        return $files;
+    }
+
+    private function upsertImprint(Imprint $imprint): int
+    {
+        $this->pdo->prepare('INSERT INTO imprint(code, name, number_label) VALUES (?, ?, ?)
+                             ON CONFLICT(code) DO UPDATE SET name = excluded.name, number_label = excluded.number_label')
+            ->execute([$imprint->code, $imprint->name, $imprint->numberLabel]);
+        return (int) Db::one($this->pdo, 'SELECT id FROM imprint WHERE code = ?', [$imprint->code])['id'];
+    }
+
+    /** @return bool false when the file is unchanged since the last import */
+    public function importIssue(int $imprintId, string $path): bool
+    {
+        $raw = file_get_contents($path);
+        if ($raw === false) {
+            throw new \RuntimeException('cannot read file');
+        }
+        $hash = sha1($raw);
+        $j = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+        $number = (int) $j['number'];
+        $old = Db::one($this->pdo, 'SELECT src_hash FROM issue WHERE imprint_id = ? AND number = ?', [$imprintId, $number]);
+        if ($old !== null && $old['src_hash'] === $hash) {
+            return false;
+        }
+
+        $this->pdo->beginTransaction();
+        $this->stmt('issue', 'INSERT INTO issue(imprint_id, number, file, size, mtime, status, flags, contents, src_hash, imported_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(imprint_id, number) DO UPDATE SET file = excluded.file, size = excluded.size,
+                    mtime = excluded.mtime, flags = excluded.flags, contents = excluded.contents,
+                    src_hash = excluded.src_hash, imported_at = excluded.imported_at,
+                    status = CASE WHEN issue.status = \'verified\' THEN issue.status ELSE excluded.status END')
+            ->execute([$imprintId, $number, $j['file'], $j['size'] ?? null, $j['mtime'] ?? null, $j['status'] ?? 'review',
+                json_encode($j['flags'] ?? []), isset($j['contents']) ? json_encode($j['contents']) : null, $hash, gmdate('c')]);
+        $issueId = (int) Db::one($this->pdo, 'SELECT id FROM issue WHERE imprint_id = ? AND number = ?', [$imprintId, $number])['id'];
+
+        // Arcs the contents list names for this issue, so arcs know their expected span before every episode is held.
+        foreach ($j['contents'] ?? [] as $story) {
+            $seriesId = $this->seriesId($imprintId, $story['code'] ?? null, $story['series']);
+            $this->arcId($seriesId, $story['title'] ?: self::UNTITLED, $story);
+        }
+
+        $pageIds = $this->importPages($issueId, $j['pages'] ?? []);
+        $this->importEpisodes($imprintId, $issueId, $j['pages'] ?? [], $pageIds);
+        $this->pdo->commit();
+        return true;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $pages
+     * @return array<string, array{id: int, manual: bool}> keyed by entry name
+     */
+    private function importPages(int $issueId, array $pages): array
+    {
+        $existing = [];
+        foreach (Db::all($this->pdo, 'SELECT id, entry, source FROM page WHERE issue_id = ?', [$issueId]) as $r) {
+            $existing[$r['entry']] = ['id' => (int) $r['id'], 'manual' => $r['source'] === 'manual'];
+        }
+        $update = $this->stmt('page_upd', 'UPDATE page SET pos = ?, w = ?, h = ?, spread = ?, thumb = ?, missing = 0,
+                kind = CASE WHEN source = \'manual\' THEN kind ELSE ? END,
+                source = CASE WHEN source = \'manual\' THEN source ELSE ? END
+            WHERE id = ?');
+        $insert = $this->stmt('page_ins', 'INSERT INTO page(issue_id, entry, pos, w, h, spread, kind, thumb, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+
+        $ids = [];
+        foreach ($pages as $p) {
+            $kind = PageKind::fromIndex($p['kind'] ?? null)->value;
+            $source = ($p['source'] ?? 'auto') === 'guess' ? 'guess' : 'auto';
+            $common = [(int) $p['i'], $p['w'] ?? null, $p['h'] ?? null, (int) !empty($p['spread']), $p['thumb'] ?? null];
+            if (isset($existing[$p['name']])) {
+                $update->execute([...$common, $kind, $source, $existing[$p['name']]['id']]);
+                $ids[$p['name']] = $existing[$p['name']];
+            } else {
+                $insert->execute([$issueId, $p['name'], ...array_slice($common, 0, 4), $kind, $p['thumb'] ?? null, $source]);
+                $ids[$p['name']] = ['id' => (int) $this->pdo->lastInsertId(), 'manual' => false];
+            }
+        }
+        // Entries that vanished from the archive are flagged, never dropped: an edit may refer to them.
+        $gone = array_diff_key($existing, $ids);
+        if ($gone) {
+            $in = implode(',', array_column($gone, 'id'));
+            $this->pdo->exec("UPDATE page SET missing = 1 WHERE id IN ($in)");
+        }
+        return $ids;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $pages
+     * @param array<string, array{id: int, manual: bool}> $pageIds
+     */
+    private function importEpisodes(int $imprintId, int $issueId, array $pages, array $pageIds): void
+    {
+        $this->stmt('ep_clear', 'DELETE FROM episode_page WHERE page_id IN
+                (SELECT id FROM page WHERE issue_id = ? AND source != \'manual\')')->execute([$issueId]);
+
+        $epStmt = $this->stmt('ep', 'INSERT INTO episode(arc_id, issue_id, number) VALUES (?, ?, ?)
+            ON CONFLICT(arc_id, issue_id) DO UPDATE SET
+                number = CASE WHEN episode.source = \'manual\' THEN episode.number ELSE excluded.number END');
+        $epId = $this->stmt('ep_id', 'SELECT id FROM episode WHERE arc_id = ? AND issue_id = ?');
+        $link = $this->stmt('ep_page', 'INSERT INTO episode_page(episode_id, page_id, ord) VALUES (?, ?, ?)');
+
+        foreach ($pages as $p) {
+            $ref = $pageIds[$p['name']];
+            if ($ref['manual'] || ($p['kind'] ?? '') !== PageKind::Story->value || $p['group'] === null) {
+                continue;
+            }
+            if (($p['series_code'] ?? null) === null && ($p['series'] ?? null) === null) {
+                continue; // unassigned story page: shows in the review queue
+            }
+            $seriesId = $this->seriesId($imprintId, $p['series_code'] ?? null, $p['series'] ?? $p['series_code']);
+            $arcId = $this->arcId($seriesId, $p['arc'] ?: self::UNTITLED, null);
+            $epStmt->execute([$arcId, $issueId, $p['episode'] ?? null]);
+            $epId->execute([$arcId, $issueId]);
+            $episodeId = (int) $epId->fetchColumn();
+            $epId->closeCursor(); // a cached statement left open holds a read snapshot, and a later write then fails
+            $link->execute([$episodeId, $ref['id'], (int) $p['i']]);
+        }
+
+        $this->stmt('ep_prune', 'DELETE FROM episode WHERE issue_id = ? AND source != \'manual\'
+                AND id NOT IN (SELECT episode_id FROM episode_page)')->execute([$issueId]);
+    }
+
+    private function seriesId(int $imprintId, ?string $code, string $name): int
+    {
+        $code = self::seriesCode($code, $name);
+        $key = "$imprintId|$code";
+        if (!isset($this->seriesIds[$key])) {
+            $sort = mb_strtolower(preg_replace('/^(the|a|an)\s+/i', '', $name));
+            $this->stmt('series', 'INSERT INTO series(imprint_id, code, name, sort_name) VALUES (?, ?, ?, ?)
+                ON CONFLICT(imprint_id, code) DO UPDATE SET
+                    name = CASE WHEN series.source = \'manual\' THEN series.name ELSE excluded.name END,
+                    sort_name = CASE WHEN series.source = \'manual\' THEN series.sort_name ELSE excluded.sort_name END')
+                ->execute([$imprintId, $code, $name, $sort]);
+            $this->seriesIds[$key] = (int) Db::one($this->pdo,
+                'SELECT id FROM series WHERE imprint_id = ? AND code = ?', [$imprintId, $code])['id'];
+        }
+        return $this->seriesIds[$key];
+    }
+
+    /** @param array<string, mixed>|null $story contents list entry; null when only a page names the arc */
+    private function arcId(int $seriesId, string $title, ?array $story): int
+    {
+        $key = "$seriesId|$title";
+        if (!isset($this->arcIds[$key]) || $story !== null) {
+            $this->stmt('arc', 'INSERT INTO arc(series_id, title, number_from, number_to, episodes, pages, skip, creators)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(series_id, title) DO UPDATE SET
+                    number_from = coalesce(excluded.number_from, arc.number_from),
+                    number_to   = coalesce(excluded.number_to, arc.number_to),
+                    episodes  = coalesce(excluded.episodes, arc.episodes),
+                    pages     = coalesce(excluded.pages, arc.pages),
+                    skip      = CASE WHEN excluded.number_from IS NULL THEN arc.skip ELSE excluded.skip END,
+                    creators  = CASE WHEN excluded.number_from IS NULL THEN arc.creators ELSE excluded.creators END
+                WHERE arc.source != \'manual\'')
+                ->execute([$seriesId, $title, $story['first'] ?? null, $story['last'] ?? null,
+                    $story['episodes'] ?? null, null,
+                    json_encode($story['skip'] ?? []), json_encode($story['creators'] ?? [])]);
+            $this->arcIds[$key] ??= (int) Db::one($this->pdo,
+                'SELECT id FROM arc WHERE series_id = ? AND title = ?', [$seriesId, $title])['id'];
+        }
+        return $this->arcIds[$key];
+    }
+
+    private function stmt(string $key, string $sql): PDOStatement
+    {
+        return $this->st[$key] ??= $this->pdo->prepare($sql);
+    }
+}
