@@ -50,13 +50,16 @@ return [
     'trusted_proxies' => ['127.0.0.1', '::1'],
 
     // The second pass: a vision model served by Ollama looks at the pages the first pass was unsure of. Leave it
-    // out to scan with OCR alone. Larger models are slower and better at reading titles.
+    // out to scan with OCR alone. Larger models are slower and better at reading titles. Ollama can run on this
+    // machine, on another one ('url' => 'http://gpu-box:11434'), or not at all: Ollama's cloud API
+    // ('url' => 'https://ollama.com' with an 'api_key' from ollama.com). See docs/install.md, "Where the model runs".
     'ollama' => [
         'url'     => 'http://127.0.0.1:11434',
         'model'   => 'qwen2.5vl:7b',
-        // Optional: a second model asked only about what 'model' couldn't settle, e.g. an Ollama cloud model
-        // ('ollama signin' first). Cloud models are paid by use, so this keeps them to the hardest pages.
+        // Optional: a second model asked only about what 'model' couldn't settle. Cloud models are paid by use, so
+        // this keeps them to the hardest pages. A name on the same Ollama, or a model somewhere else:
         // 'fallback' => 'glm-5.3-flash:cloud',
+        // 'fallback' => ['model' => 'glm-5.3-flash', 'url' => 'https://ollama.com', 'api_key' => '...'],
         'timeout' => 300,
     ],
     // The question asked about each page. Copy prompts/page.txt, edit it, and point this at your copy.

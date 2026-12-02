@@ -59,6 +59,22 @@ watches for `{data}/scan-now`: if your `data` folder isn't `/var/lib/comicreader
 day of the week in `{data}/backups`. Its progress shows on the Status page; its output goes to the journal
 (`journalctl -u comicreader-nightly`).
 
+## Where the model runs
+
+The second pass (see [scanning](scanning.md)) needs a vision model served by Ollama. Choose by the machine you have:
+
+| Layout | `ollama` in config.php |
+|---|---|
+| **All on one machine** with the power for it (a desktop, a mini PC with 16 GB or more) | `'url' => 'http://127.0.0.1:11434'` and a local `'model'` |
+| **A small server and a bigger machine** for the model (a Raspberry Pi beside a desktop with a GPU) | `'url' => 'http://desktop:11434'`; on the desktop, run Ollama with `OLLAMA_HOST=0.0.0.0` and let only the server reach port 11434 |
+| **Cloud only**: a small server, no Ollama at all | `'url' => 'https://ollama.com'`, `'api_key' => '...'` (from your ollama.com account), and a cloud `'model'` such as `glm-5.3-flash` |
+| **Local first, cloud last** | a local `'model'`, plus `'fallback' => ['model' => 'glm-5.3-flash', 'url' => 'https://ollama.com', 'api_key' => '...']` |
+
+When the model machine is asleep or unreachable, the flags stay and the issue is scanned again on the next run, so a
+desktop that is only on some evenings still gets used. Cloud models are paid by use, and page images are sent to
+them; with a local model first, the cloud only sees the pages it couldn't settle. Keep the API key out of version
+control: config.php is yours, not the repository's.
+
 ## Updating
 
 ```sh

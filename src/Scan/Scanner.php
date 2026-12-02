@@ -40,8 +40,10 @@ final class Scanner
     public static function fromConfig(Config $config, Imprint $imprint, bool $useModel = true, ?callable $log = null): self
     {
         $o = $useModel ? $config->ollama : null;
-        $ollama = fn(?string $model) => $model === null ? null : new Ollama($o['url'] ?? 'http://127.0.0.1:11434', $model,
-            $o['timeout'] ?? 300, $o['options'] ?? ['temperature' => 0]);
+        // the fallback is a model name on the same Ollama, or its own ['model', 'url', 'api_key'] (the cloud API)
+        $ollama = fn(string|array|null $m) => $m === null ? null : new Ollama(
+            (is_array($m) ? $m['url'] ?? null : null) ?? $o['url'] ?? 'http://127.0.0.1:11434', is_array($m) ? $m['model'] : $m,
+            $o['timeout'] ?? 300, $o['options'] ?? ['temperature' => 0], (is_array($m) ? $m['api_key'] ?? null : null) ?? $o['api_key'] ?? null);
         $judge = $ollama($o['model'] ?? null);
         $prompt = $judge === null ? '' : (string) file_get_contents($config->prompt);
         return new self($imprint, new Archive($config->bsdtar, $config->pdftoppm),

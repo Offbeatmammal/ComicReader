@@ -298,6 +298,20 @@ $serve = function () use ($port, $cfgFile) {
     usleep(400_000);
     return $server;
 };
+// Ollama's cloud API: the key goes in a header and the model loses its local "-cloud" tag
+file_put_contents("$tmp/fake-ollama.php", '<?php $in = json_decode(file_get_contents("php://input"), true);
+echo json_encode(["response" => "Here: " . json_encode(["kind" => "story", "series" => $in["model"],
+    "title" => $_SERVER["HTTP_AUTHORIZATION"] ?? ""])]);');
+imagejpeg(imagecreatetruecolor(20, 30), "$tmp/page.jpg");
+$fake = proc_open([PHP_BINARY, '-S', '127.0.0.1:' . ($port + 1), "$tmp/fake-ollama.php"],
+    [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+usleep(400_000);
+$answer = (new Scan\Ollama('http://127.0.0.1:' . ($port + 1) . '/ollama.com', 'glm-5.3-flash:cloud', 10, apiKey: 'k3y'))
+    ->look("$tmp/page.jpg", 'What is it?');
+proc_terminate($fake);
+$check($answer->series === 'glm-5.3-flash' && $answer->title === 'Bearer k3y' && $answer->kind === 'story',
+    'the cloud API gets the key and the bare model name; JSON wrapped in words is still read');
+
 /** @return array{0: int, 1: string, 2: string} status, Location header, body */
 $http = function (string $method, string $path, array $form = [], array &$jar = [], array $extra = []) use ($port): array {
     $headers = ['Cookie: ' . implode('; ', array_map(fn($k, $v) => "$k=$v", array_keys($jar), $jar)), ...$extra];

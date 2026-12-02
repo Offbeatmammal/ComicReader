@@ -19,6 +19,7 @@ final readonly class Ollama implements PageJudge
         private string $name,
         private int $timeout = 300,
         private array $options = ['temperature' => 0],
+        private ?string $apiKey = null, // for Ollama's cloud API (https://ollama.com), which needs no Ollama installed
     ) {}
 
     public function model(): string
@@ -28,10 +29,13 @@ final readonly class Ollama implements PageJudge
 
     public function look(string $imagePath, string $prompt): Answer
     {
-        $body = json_encode(['model' => $this->name, 'prompt' => $prompt, 'images' => [self::encode($imagePath)],
+        // the cloud API names a model without the "-cloud" / ":cloud" tag a local Ollama uses to relay it
+        $model = str_contains($this->url, 'ollama.com') ? (string) preg_replace('/[-:]cloud$/', '', $this->name) : $this->name;
+        $body = json_encode(['model' => $model, 'prompt' => $prompt, 'images' => [self::encode($imagePath)],
             'format' => 'json', 'stream' => false, 'options' => $this->options], JSON_THROW_ON_ERROR);
         $reply = @file_get_contents(rtrim($this->url, '/') . '/api/generate', false, stream_context_create(['http' => [
-            'method' => 'POST', 'header' => "Content-Type: application/json\r\n", 'content' => $body,
+            'method' => 'POST', 'content' => $body,
+            'header' => "Content-Type: application/json\r\n" . ($this->apiKey ? "Authorization: Bearer {$this->apiKey}\r\n" : ''),
             'timeout' => $this->timeout, 'ignore_errors' => true,
         ]]));
         $status = (int) (preg_match('#^HTTP/\S+ (\d+)#', http_get_last_response_headers()[0] ?? '', $m) ? $m[1] : 0);
