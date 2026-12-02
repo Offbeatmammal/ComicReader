@@ -23,6 +23,7 @@ $run = function (string $script) use (&$status): void {
     $status = $status ?: $code;
 };
 
+@unlink($config->data . '/scan-now'); // a "Scan now" request (Status page) is served by this run
 $note('scanning');
 $run('scan.php');
 $note('tidying up');

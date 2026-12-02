@@ -31,11 +31,21 @@ final class Segmenter
     private array $end = [];
     private array $scores = [];
 
+    /** @var array<int, ?string> per item with a model answer: the series code of the expected story it starts */
+    private array $readStart = [];
+
     /**
      * @param list<Page> $pages already measured (Features::measure())
      * @param list<Story> $stories expected stories in print order; [] when there is no contents list
+     * @param array<int, Answer> $reads the vision model's answers by page index (Reviewer::answers()), which outweigh
+     *                                  what OCR found: a page read as the start of an expected story starts it
      */
-    public function __construct(private readonly array $pages, private readonly array $stories, private readonly int $number) {}
+    public function __construct(
+        private readonly array $pages,
+        private readonly array $stories,
+        private readonly int $number,
+        private readonly array $reads = [],
+    ) {}
 
     /**
      * Every story page belongs to the one story: for runs where each issue is an episode of a single story.
@@ -107,6 +117,7 @@ final class Segmenter
     /** Start and end evidence per page. */
     private function evidence(): void
     {
+        $this->applyReads();
         foreach ($this->items as $k => $p) {
             $score = $strong = 0.0;
             if ($p->credits) {
@@ -118,9 +129,41 @@ final class Segmenter
             if ($p->spread) {
                 $score += 0.5;
             }
+            $read = $this->reads[$p->index] ?? null;
+            if ($read?->startsStory && ($this->readStart[$k] ?? null) !== null) {
+                $strong += 4.0;
+            } elseif ($read?->startsStory && $read->isStory()) {
+                $score = max($score, 1.5); // a start naming no expected story: as good as a credit box, no more
+            } elseif ($read?->isStory()) {
+                $score = 0.0; // read as more of a story: a credit word in a caption is not a start
+            }
             $this->start[$k] = $score + $strong;
             $this->strong[$k] = $strong;
             $this->end[$k] = $p->end ? 3.0 : 0.0;
+        }
+    }
+
+    /** The model's answers become page evidence: its kind of page, and which expected story a start names. */
+    private function applyReads(): void
+    {
+        foreach ($this->items as $k => $p) {
+            $read = $this->reads[$p->index] ?? null;
+            if ($read === null) {
+                continue;
+            }
+            $named = $read->startsStory && $read->name() !== '' ? array_values(array_unique(array_map(
+                fn(int $s) => $this->stories[$s]->seriesCode(),
+                array_keys(array_filter($this->stories, fn(Story $s) => Reviewer::sameStory($read, $s)))))) : [];
+            $code = count($named) === 1 ? $named[0] : null; // several stories may share a code (episodes of one)
+            $this->readStart[$k] = $code;
+            if (in_array($read->kind, ['ad', 'editorial', 'text'], true)) {
+                $p->nonStory = max($p->nonStory, 3.0);
+            } elseif ($read->isStory() || $code !== null) { // a title splash may be read as a cover or pin-up
+                $p->nonStory = min($p->nonStory, -1.0);
+            }
+            if ($code !== null) {
+                $p->match = array_map(fn(Story $s) => $s->seriesCode() === $code ? 8 : 0, $this->stories);
+            }
         }
     }
 
@@ -187,6 +230,14 @@ final class Segmenter
         $run = array_slice($this->items, $j, $k - $j);
         $length = array_sum(array_map(fn(Page $p) => $p->length(), $run));
         $score = $this->start[$j] + $this->end[$k - 1];
+        $read = $this->reads[$run[0]->index] ?? null;
+        if ($read?->isStory() && !$read->startsStory) {
+            $score -= 3.0; // the model saw this page carry on a story
+        }
+        $starts = $this->readStart[$j] ?? null;
+        if ($starts !== null && ($story === null || $this->stories[$story]->seriesCode() !== $starts)) {
+            $score -= 6.0; // it starts another expected story
+        }
         if ($j === 0 || $this->end[$j - 1] > 0) {
             $score += 1.5;
         }

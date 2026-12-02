@@ -30,6 +30,8 @@ final class Scanner
         private readonly ?PageJudge $judge = null,
         private readonly string $prompt = '',
         ?callable $log = null,
+        /** asked only about the flags $judge leaves: a larger (cloud) model as the last line before a person */
+        private readonly ?PageJudge $fallback = null,
     ) {
         $this->log = $log ?? static fn(string $m) => null;
     }
@@ -37,13 +39,13 @@ final class Scanner
     /** A scanner set up from config.php: Tesseract for OCR, and Ollama for the second pass when it is configured. */
     public static function fromConfig(Config $config, Imprint $imprint, bool $useModel = true, ?callable $log = null): self
     {
-        $judge = $useModel && $config->ollama !== null
-            ? new Ollama($config->ollama['url'] ?? 'http://127.0.0.1:11434', $config->ollama['model'],
-                $config->ollama['timeout'] ?? 300, $config->ollama['options'] ?? ['temperature' => 0])
-            : null;
+        $o = $useModel ? $config->ollama : null;
+        $ollama = fn(?string $model) => $model === null ? null : new Ollama($o['url'] ?? 'http://127.0.0.1:11434', $model,
+            $o['timeout'] ?? 300, $o['options'] ?? ['temperature' => 0]);
+        $judge = $ollama($o['model'] ?? null);
         $prompt = $judge === null ? '' : (string) file_get_contents($config->prompt);
         return new self($imprint, new Archive($config->bsdtar, $config->pdftoppm),
-            new Tesseract($config->tesseract, $config->ocrLanguage), $judge, $prompt, $log);
+            new Tesseract($config->tesseract, $config->ocrLanguage), $judge, $prompt, $log, $ollama($o['fallback'] ?? null));
     }
 
     /**
@@ -64,6 +66,7 @@ final class Scanner
                 if (!$force && !$this->changed($number, $file)) {
                     $result['unchanged']++;
                 } else {
+                    $this->progress($progress); // as each issue starts too, so Status shows a long one is still going
                     $issue = $this->scan($number, $file);
                     $result['scanned']++;
                     ($this->log)(sprintf('%s %s: %d pages, %s', $this->imprint->code, $number, count($issue['pages']),
@@ -171,22 +174,47 @@ final class Scanner
             $stories = $this->imprint->contents?->stories($number);
             $many = $this->imprint->stories === 'many';
             $expected = $many ? $stories ?? [] : [$stories[0] ?? self::storyFromName($file)];
-            Features::measure($pages, $expected);
-            $segmenter = new Segmenter($pages, $expected, $number);
-            $result = $many ? $segmenter->segment() : $segmenter->singleStory();
-            if ($many && $stories === null && $this->imprint->contents !== null) {
-                $result['flags'][] = 'no contents list';
-            }
-            foreach ($pages as $p) {
-                if ($p->unreadable !== null) {
-                    $result['flags'][] = "page {$p->index} unreadable ({$p->unreadable})";
+            $cut = function (array $reads) use ($pages, $expected, $number, $many, $stories): array {
+                Features::measure($pages, $expected);
+                $segmenter = new Segmenter($pages, $expected, $number, $reads);
+                $result = $many ? $segmenter->segment() : $segmenter->singleStory();
+                if ($many && $stories === null && $this->imprint->contents !== null) {
+                    $result['flags'][] = 'no contents list';
                 }
-            }
+                foreach ($pages as $p) {
+                    if ($p->unreadable !== null) {
+                        $result['flags'][] = "page {$p->index} unreadable ({$p->unreadable})";
+                    }
+                }
+                return $result;
+            };
+            $result = $cut([]);
             $suggestions = [];
             $version = $this->version();
             if ($this->judge !== null && $result['flags']) {
                 $reviewer = new Reviewer($this->judge, $this->prompt, $this->path('answers', $number, 'json'));
+                $first = $result;
                 $suggestions = $reviewer->review($pages, $expected, $result, $dir);
+                // Cut the issue again with what the model saw: a start it read two pages early, or two stories
+                // printed in another order, moves every boundary it touches, not just the flagged one.
+                if ($many && !$reviewer->stopped && $result['flags'] && ($reads = $reviewer->answers())) {
+                    $again = $cut($reads);
+                    $second = new Reviewer($this->judge, $this->prompt, $this->path('answers', $number, 'json'));
+                    $more = $second->review($pages, $expected, $again, $dir);
+                    if (count($again['flags']) <= count($result['flags'])) {
+                        [$result, $suggestions] = [$again, $more];
+                    } else {
+                        $cut([]); // the pages carry the cut they were given: put the first one back
+                        $result = $first;
+                        $suggestions = $reviewer->review($pages, $expected, $result, $dir);
+                    }
+                    $reviewer = $second->stopped ? $second : $reviewer;
+                }
+                if ($this->fallback !== null && !$reviewer->stopped && $result['flags']) {
+                    $last = new Reviewer($this->fallback, $this->prompt, $this->path('answers', $number, 'json'));
+                    $suggestions = [...$suggestions, ...$last->review($pages, $expected, $result, $dir)];
+                    $reviewer = $last;
+                }
                 if ($reviewer->stopped) {
                     $version = ''; // try the model again on the next run
                 }

@@ -2,13 +2,32 @@
 <h1>Status</h1>
 <?php $when = fn(int $t): string => '<time datetime="' . date('c', $t) . '">' . h(date('j M H:i', $t)) . '</time>'; ?>
 
-<section>
+<section id="scanner" data-refresh="30">
   <h2>Scanner</h2>
   <?php if ($nightly): ?>
     <p>Scheduled job: <?php if ($nightly['finished']): ?>last run finished <?= $when($nightly['finished']) ?><?= $nightly['status'] ? ', with errors (see the job’s log)' : '' ?>.
-      <?php else: ?><strong><?= h($nightly['step']) ?></strong>, started <?= $when($nightly['started']) ?>.<?php endif ?></p>
+      <?php else:
+        $live = array_filter($scans, fn(array $p) => $p['stage'] !== 'finished');
+        uasort($live, fn(array $a, array $b) => $b['updated'] <=> $a['updated']);
+        $last = max([(int) $nightly['updated'], ...array_map(fn(array $p) => (int) $p['updated'], $scans)]); ?>
+        <strong><?= h($nightly['step']) ?></strong>, started <?= $when($nightly['started']) ?>.</p>
+        <p><?php if ($live): $name = array_key_first($live); $p = $live[$name]; ?>
+          Now: <?= h($name) ?>, <?= h($p['stage']) ?><?= $p['total'] ? ' ' . min($p['done'] + 1, $p['total']) . ' of ' . $p['total'] : '' ?>.
+        <?php endif ?>
+        Last activity <?= $when($last) ?> (<?= ($m = intdiv(time() - $last, 60)) ? "$m min ago" : 'just now' ?>).
+      <?php endif ?></p>
   <?php else: ?>
     <p>The scheduled job has not run yet.</p>
+  <?php endif ?>
+  <?php if ($running): ?>
+    <p><button type="button" disabled>Scan now</button></p>
+  <?php elseif ($scan_requested): ?>
+    <p>Scan requested <?= $when($scan_requested) ?>: starting.</p>
+  <?php else: ?>
+    <form method="post" action="/status/scan">
+      <?= ComicReader\View::csrfField() ?>
+      <button type="submit" data-arm="Scan the library now for new and changed issues, then import. It runs in the background">Scan now</button>
+    </form>
   <?php endif ?>
   <?php foreach ($scans as $name => $p):
       // an update comes as each issue finishes; a long issue at the scheduled job's half-CPU cap can take 20+ minutes
@@ -72,3 +91,4 @@
   <h2>Cache</h2>
   <p><?= number_format($cache_bytes / 1024 ** 2, 1) ?> MB used of <?= number_format($cache_cap / 1024 ** 3, 1) ?> GB.</p>
 </section>
+<script src="/status.js?v=<?= filemtime(dirname(__DIR__) . '/public/status.js') ?>" defer></script>

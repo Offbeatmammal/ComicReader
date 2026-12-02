@@ -48,6 +48,7 @@ final readonly class App
             ['GET', '#^/img/page/(\d+)$#', $this->pageImage(...), 'user'],
             ['GET', '#^/img/thumb/(\d+)$#', $this->thumbImage(...), 'user'],
             ['GET', '#^/status$#', $this->status(...), 'admin'],
+            ['POST', '#^/status/scan$#', $this->scanNow(...), 'admin'],
             ['POST', '#^/edit$#', $this->edit(...), 'editor'],
             ['POST', '#^/edit/undo$#', $this->undo(...), 'editor'],
             ['GET', '#^/edit/stories$#', $this->stories(...), 'editor'],
@@ -922,19 +923,67 @@ final readonly class App
 
     private function status(): string
     {
-        $missingIndex = $scans = [];
+        $missingIndex = [];
         foreach ($this->config->imprints as $imprint) {
             $missingIndex[$imprint->name] = $this->unindexedFiles($imprint);
-            $scans[$imprint->name] = self::readJson($imprint->index . '/progress.json');
         }
+        [$nightly, $scans] = $this->scanState();
         return View::render('status', 'Status', [['Status', null]], [
+            'running' => self::running($nightly, $scans),
             'status' => $this->lib->status(),
             'unindexed' => $missingIndex,
-            'scans' => array_filter($scans),
-            'nightly' => self::readJson($this->config->data . '/nightly.json'),
+            'scans' => $scans,
+            'nightly' => $nightly,
+            'scan_requested' => is_file($this->scanRequest()) ? filemtime($this->scanRequest()) : null,
             'cache_bytes' => self::dirSize($this->config->data . '/cache'),
             'cache_cap' => $this->config->pageCacheBytes,
         ]);
+    }
+
+    /**
+     * Run the nightly job now: the request file starts it through deploy/comicreader-nightly.path. The job deletes the
+     * file as it starts; a request made while it runs starts it again once it finishes.
+     */
+    private function scanNow(): null
+    {
+        if (self::running(...$this->scanState())) {
+            self::flash('A scan is already running.');
+        } else {
+            if (!is_file($this->scanRequest())) {
+                file_put_contents($this->scanRequest(), $this->auth->user()['username'] . "\n");
+            }
+            self::flash('Scan requested. If the nightly job is set up to watch for it, it starts within a few seconds.');
+        }
+        self::redirect('/status');
+        return null;
+    }
+
+    /** @return array{0: ?array, 1: array<string, array>} the nightly job's step, and each imprint's scan progress */
+    private function scanState(): array
+    {
+        $scans = [];
+        foreach ($this->config->imprints as $imprint) {
+            $scans[$imprint->name] = self::readJson($imprint->index . '/progress.json');
+        }
+        return [self::readJson($this->config->data . '/nightly.json'), array_filter($scans)];
+    }
+
+    /**
+     * Is the nightly job running? Its file says so until it finishes; a job that died leaves it saying so for good,
+     * so it also has to have shown signs of life (a step, or an issue scanned) in the last 45 minutes.
+     */
+    private static function running(?array $nightly, array $scans): bool
+    {
+        if ($nightly === null || $nightly['finished']) {
+            return false;
+        }
+        $last = max([(int) $nightly['updated'], ...array_map(fn(array $p) => (int) ($p['updated'] ?? 0), $scans)]);
+        return time() - $last < 2700;
+    }
+
+    private function scanRequest(): string
+    {
+        return $this->config->data . '/scan-now';
     }
 
     /** Issues in the library folder (as the scanner finds them) with no row in the issue table yet. */

@@ -47,9 +47,13 @@ After that only new and changed issues are scanned.
 ## 5. The nightly job
 
 ```sh
-sudo cp deploy/comicreader-nightly.service deploy/comicreader-nightly.timer /etc/systemd/system/
-sudo systemctl enable --now comicreader-nightly.timer
+sudo cp deploy/comicreader-nightly.service deploy/comicreader-nightly.timer deploy/comicreader-nightly.path /etc/systemd/system/
+sudo systemctl enable --now comicreader-nightly.timer comicreader-nightly.path
 ```
+
+The path unit lets **Scan now** on the Status page start the job straight away, for an issue you've just added. It
+watches for `{data}/scan-now`: if your `data` folder isn't `/var/lib/comicreader`, change the path in
+`comicreader-nightly.path` to match.
 
 `bin/nightly.php` scans and imports, trims the page cache, clears old sessions and keeps a database backup for each
 day of the week in `{data}/backups`. Its progress shows on the Status page; its output goes to the journal

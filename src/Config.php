@@ -11,7 +11,7 @@ final readonly class Config
 {
     /**
      * @param array<string, Imprint> $imprints keyed by imprint code
-     * @param array{url: string, model: string, timeout?: int, options?: array}|null $ollama null: no second pass
+     * @param array{url: string, model: string, fallback?: string, timeout?: int, options?: array}|null $ollama null: no second pass
      * @param list<string> $trustedProxies addresses whose forwarding headers are believed
      */
     public function __construct(

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Comic Reader scan when Scan now is pressed on the Status page
+
+[Path]
+# {data}/scan-now: change this if config.php sets another data folder
+PathExists=/var/lib/comicreader/scan-now
+Unit=comicreader-nightly.service
+
+[Install]
+WantedBy=paths.target

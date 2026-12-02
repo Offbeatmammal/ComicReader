@@ -54,6 +54,9 @@ return [
     'ollama' => [
         'url'     => 'http://127.0.0.1:11434',
         'model'   => 'qwen2.5vl:7b',
+        // Optional: a second model asked only about what 'model' couldn't settle, e.g. an Ollama cloud model
+        // ('ollama signin' first). Cloud models are paid by use, so this keeps them to the hardest pages.
+        // 'fallback' => 'glm-5.3-flash:cloud',
         'timeout' => 300,
     ],
     // The question asked about each page. Copy prompts/page.txt, edit it, and point this at your copy.

@@ -38,11 +38,11 @@ final class FakeJudge implements PageJudge
 {
     public int $asked = 0;
 
-    public function __construct(private array $answers) {}
+    public function __construct(private array $answers, private string $name = 'fake') {}
 
     public function model(): string
     {
-        return 'fake';
+        return $this->name;
     }
 
     public function look(string $imagePath, string $prompt): Answer
@@ -133,6 +133,17 @@ $check($scanner->run()['unchanged'] === 2 && $judge->asked === $asked, 'unchange
 $scanner->run(force: true);
 $check($judge->asked === $asked, 'a forced re-scan reuses the cached answers');
 
+// a fallback model is asked only about what the first one left: here the first sees no story starts at all
+$blind = new FakeJudge(['p01.jpg' => ['kind' => 'story'], 'p05.jpg' => ['kind' => 'story']], 'small');
+$cloud = new FakeJudge(['p01.jpg' => ['kind' => 'story', 'starts_story' => true, 'series' => 'Star Patrol', 'title' => 'The Lost Moon'],
+    'p05.jpg' => ['kind' => 'story', 'starts_story' => true, 'series' => 'Jungle Girl', 'title' => 'River of Fire']], 'cloud');
+$fb = new Imprint('fb', 'Test Comics', 'Issue', "$tmp/library/anthology", "$tmp/index/fb", contents: new JsonFile("$tmp/contents.json"));
+(new Scanner($fb, new Archive(), new FakeReader($text), $blind, 'Prompt. {{stories}}', fallback: $cloud))->run(only: [2]);
+$fbTwo = json_decode((string) file_get_contents("$tmp/index/fb/issues/0002.json"), true);
+$check($blind->asked > 0 && $cloud->asked > 0 && $cloud->asked <= $blind->asked
+    && in_array('unknown story at pages 1-7: settled by cloud', $fbTwo['notes'], true) && $fbTwo['pages'][1]['series'] === 'Star Patrol',
+    'the fallback model settles what the first could not, and is asked no more than it');
+
 $check((new Scanner($serial, new Archive(), new FakeReader([])))->run()['scanned'] === 1, 'a single-story run scans');
 $serialIssue = json_decode((string) file_get_contents("$tmp/index/serial/issues/0001.json"), true);
 $check(array_column($serialIssue['pages'], 'kind') === ['cover', 'story', 'story'] && $serialIssue['pages'][1]['arc'] === 'The Lost Moon',
@@ -160,6 +171,15 @@ $result = ['groups' => [['pages' => [1, 2], 'story' => 1, 'episode' => null], ['
     '{{stories}}', "$tmp/swap.json"))->review($swap, $expected, $result, $tmp);
 $check(array_column($result['groups'], 'story') === [0, 1] && $swap[2]->story === 1 && $result['flags'] === [],
     'runs swap stories when the model reads the other title: ' . json_encode($result['flags']));
+// the model's answers as evidence: a second cut follows the starts it read, wherever the contents list put them
+$cutPages = array_map(fn(int $i) => new Scan\Page($i, sprintf('p%02d.jpg', $i), 700, 1000, false), range(0, 6));
+Scan\Features::measure($cutPages, $expected);
+$cut = fn(array $reads) => implode(' ', array_map(fn(array $g) => $g['story'] . ':' . implode(',', $g['pages']),
+    (new Scan\Segmenter($cutPages, $expected, 1, $reads))->segment()['groups']));
+$reads = [1 => new Answer('story', true, 'Jungle Girl'), 2 => new Answer('story'), 5 => new Answer('story', true, 'STAR PATROL'),
+    6 => new Answer('story')];
+$check($cut([]) === '0:1,2 1:3,4,5,6' && $cut($reads) === '1:1,2,3,4 0:5,6',
+    'model reads re-cut an issue printed in another order: ' . $cut($reads));
 $check(Reviewer::sameStory(new Answer('story', true, 'STAR PATR0L'), new Story('Star Patrol'))
     && !Reviewer::sameStory(new Answer('story', true, 'Jungle Girl'), new Story('Star Patrol')), 'model answers match stories despite misreads');
 
@@ -205,6 +225,25 @@ file_put_contents("$tmp/contents.csv", "issue,series,title\n2,Star Patrol,The Lo
 $both = (new Contents\Combined(new CsvFile("$tmp/contents.csv"), new Contents\Gcd(77, "$tmp/gcd")))->stories(2);
 $check(count($both) === 2 && $both[0]->pages === 7 && !$both[0]->optional && $both[1]->series === 'River of Fire' && $both[1]->optional,
     'Combined: the second source fills page counts and adds what the first lacks, as optional');
+$listed = fn(array $s) => new class($s) implements Contents\Source {
+    public function __construct(private array $s) {}
+    public function stories(int $number): ?array { return $this->s; }
+};
+$both = (new Contents\Combined($listed([new Story('Invasion', 'Disaster 1990'), new Story('M.A.C.H.0', 'M.A.C.H. 0 Book 2'),
+    new Story('Judge Dredd', 'The Judge Child')]), $listed([new Story('Disaster 1990!', pages: 5),
+    new Story('M.A.C.H. Zero', 'M.A.C.H. Zero Book II', pages: 5), new Story('Judge Dredd', 'Another Tale', pages: 6),
+    new Story('Captain Klep', pages: 1)])))->stories(1);
+$check(array_map(fn(Story $s) => [$s->series, $s->pages, $s->optional], $both) === [['Invasion', 5, false], ['M.A.C.H.0', 5, false],
+    ['Judge Dredd', null, false], ['Captain Klep', 1, true]],
+    'Combined: names match across sources (a title as a series, numbers as words); a listed series gets no second entry');
+$both = (new Contents\Combined($listed([new Story('Bill Savage', 'Invasion')]),
+    $listed([new Story('Savage', 'Episode 3', pages: 6), new Story('Ro-Busters', pages: 5)])))->stories(1);
+$check(array_map(fn(Story $s) => $s->series, $both) === ['Bill Savage', 'Ro-Busters'],
+    'Combined: a story the first source names differently ("Savage" for "Bill Savage") gets no second entry');
+$both = (new Contents\Combined($listed([new Story('Judge Dredd', 'Apetown')]), $listed([new Story('Judge Dredd', 'Apetown', pages: 15),
+    new Story('Judge Dredd', 'Necropolis', pages: 7), new Story('Judge Dredd', 'Necropolis', pages: 6)])))->stories(1);
+$check(array_map(fn(Story $s) => [$s->title, $s->pages, $s->optional], $both) === [['Apetown', 15, false], ['Necropolis', 13, true]],
+    'Combined: a second story of a listed series is added once the listed one is matched, its parts as one entry');
 
 // ---- import ---------------------------------------------------------------------------------------------------
 $pdo = Db::open($config);
@@ -314,6 +353,19 @@ $check(str_contains($http('GET', '/', [], $reader)[2], 'Issue 1 · Ep 1'), 'Cont
 [$s, , $html] = $http('GET', '/status', [], $boss);
 $check($s === 200 && str_contains($html, 'Test Comics'), 'the superuser sees the Status page');
 $check($http('GET', '/status', [], $reader)[0] === 404, 'readers do not');
+$http('POST', '/status/scan', ['csrf' => $csrf], $reader);
+$check(!is_file("$tmp/scan-now"), 'readers cannot ask for a scan');
+$http('POST', '/status/scan', ['csrf' => $csrfOf($html)], $boss);
+$check(is_file("$tmp/scan-now") && str_contains($http('GET', '/status', [], $boss)[2], 'Scan requested'),
+    'Scan now leaves a request for the nightly job, shown on the Status page');
+unlink("$tmp/scan-now");
+file_put_contents("$tmp/nightly.json", json_encode(['started' => time(), 'updated' => time(), 'step' => 'scanning', 'status' => 0, 'finished' => null]));
+$http('POST', '/status/scan', ['csrf' => $csrfOf($html)], $boss);
+$html = $http('GET', '/status', [], $boss)[2];
+$check(!is_file("$tmp/scan-now") && str_contains($html, '<button type="button" disabled>Scan now</button>'),
+    'while a scan runs, Scan now is disabled and refused');
+$check(str_contains($html, 'Last activity') && str_contains($html, '(just now)'), 'while a scan runs, Status shows its last activity');
+unlink("$tmp/nightly.json");
 proc_terminate($server);
 
 $writeConfig('none');

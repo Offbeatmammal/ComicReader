@@ -34,6 +34,9 @@ under the expected contents. Keep that credit if you change the templates.
 
 `Combined` trusts its first source and fills gaps from the others: page counts the first leaves out, and stories it
 doesn't list at all (added as optional, so they are placed when found but never reported missing).
+Sources often name one story differently ("Savage" and "Bill Savage", "Book II" and "Book 2"), so a story a later
+source adds is dropped when its name is close to, or shares a distinctive word with, one the first source lists:
+otherwise the two entries would compete for the same pages.
 
 ```php
 'contents' => new ComicReader\Contents\Combined(

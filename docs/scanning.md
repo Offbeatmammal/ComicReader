@@ -10,7 +10,8 @@ php bin/scan.php planet --force     # everything again (OCR is cached, so this i
 php bin/scan.php --no-model         # OCR only
 ```
 
-Progress shows on the site's **Status** page while it runs.
+Progress shows on the site's **Status** page while it runs: the issue it is on and when it last did something, so
+a long issue doesn't look like a stopped scan.
 
 ## Issue numbers
 
@@ -87,12 +88,28 @@ With `ollama` set in `config.php`, the scanner shows the model the page behind e
 Page counts, missing stories and unreadable pages are left for a person. If Ollama can't be reached, the flags stay
 and the issue is scanned again on the next run.
 
+Then, if flags are left, the issue is cut into stories a second time with the model's answers as evidence. These
+answers outweigh what OCR found:
+
+- a page the model read as the start of an expected story starts that story;
+- a page it read as more of a story starts nothing;
+- an advert, editorial or text page stays out of every story.
+
+The second cut can move boundaries the flags never pointed at, for example when stories are printed in a different
+order from the contents list, or one starts two pages early. It replaces the first cut only when it leaves fewer
+flags. Any page it needs that the model hasn't seen yet is asked about too.
+
 ### Choosing a model
 
 Any Ollama model that accepts images works. Smaller models (7–12B) are quick and good at telling adverts from strip
 pages; larger ones (25B and up) read titles much more reliably, which matters most for anthologies without a
 contents list. Answers are cached per page, prompt and model, so trying another model only costs the pages it is
 asked about.
+
+Set `'fallback'` beside `'model'` to ask a second, larger model about whatever the first leaves unsettled, for
+example an Ollama cloud model (run `ollama signin` on the machine Ollama runs on). It sees only the flags the local
+model couldn't settle, so a paid model is used for the hardest pages and nothing else. Page images are then sent
+to the cloud service.
 
 ### Changing the prompt
 

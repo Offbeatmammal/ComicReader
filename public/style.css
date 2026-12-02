@@ -211,7 +211,8 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; display: grid; gap
 .notice { border: 1px solid var(--ok); border-radius: 6px; padding: .5rem .75rem; background: var(--card); }
 .error { border: 1px solid var(--bad); border-radius: 6px; padding: .5rem .75rem; background: var(--card); color: var(--bad); }
 button.danger { color: var(--bg); background: var(--bad); border: 0; border-radius: 6px; padding: .4rem .9rem; }
-button[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+button:disabled, button[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+button:disabled:hover { border-color: var(--line); } /* no hover change: it can't be pressed */
 .wait-note { color: var(--muted); font-size: .875rem; margin-left: .5rem; }
 .pw-rules { list-style: none; padding: 0; margin: 0; display: grid; gap: .25rem; font-size: .9rem; }
 .pw-rules li { display: flex; gap: .5rem; align-items: center; color: var(--bad); }

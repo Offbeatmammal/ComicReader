@@ -238,6 +238,23 @@ final class Reviewer
         [$page->kind, $page->group, $page->story] = [$kind === 'story' ? 'nonstory' : $kind, null, null];
     }
 
+    /**
+     * Every answer the model has given about this issue's pages, asked now or on an earlier scan: page index =>
+     * Answer. The Segmenter takes them as evidence when it cuts the issue again.
+     * @return array<int, Answer>
+     */
+    public function answers(): array
+    {
+        $prefix = sha1($this->judge->model() . "\n" . $this->prompt) . ':';
+        $out = [];
+        foreach ($this->byIndex as $i => $page) {
+            if (isset($this->cache[$prefix . $page->name])) {
+                $out[$i] = Answer::fromArray($this->cache[$prefix . $page->name]);
+            }
+        }
+        return $out;
+    }
+
     private function ask(int $i, string $dir): Answer
     {
         $page = $this->byIndex[$i];
