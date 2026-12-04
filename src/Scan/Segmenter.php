@@ -33,6 +33,8 @@ final class Segmenter
 
     /** @var array<int, ?string> per item with a model answer: the series code of the expected story it starts */
     private array $readStart = [];
+    /** @var array<int, true> pages a panel story's run held, now non-story (placePanels) */
+    private array $sunk = [];
 
     /**
      * @param list<Page> $pages already measured (Features::measure())
@@ -47,6 +49,9 @@ final class Segmenter
         private readonly array $reads = [],
         /** @var array<int, int> story index => its last checked episode's length, for a story with no page count */
         private readonly array $lengths = [],
+        /** @var array<int, list<int>> story index => pages it may go on, best first: a panel printed on another page
+         *  (the imprint's 'panel_stories'). The cut never gives it a page; it takes the first of these left free. */
+        private readonly array $panels = [],
     ) {}
 
     /**
@@ -97,6 +102,7 @@ final class Segmenter
 
         $groups = $this->search();
         $taken = $this->repair($groups);
+        $groups = $this->placePanels($groups);
         $result = $this->label($groups, $taken);
         foreach ($this->pages as $p) {
             if ($p->halfOf !== null) {
@@ -347,6 +353,35 @@ final class Segmenter
         return $taken;
     }
 
+    /**
+     * Each panel story on the first of its pages that no other story has; none, and it is left out. The search still
+     * cuts a panel story as a run: without it, the pages it soaks up (next-issue previews, house ads) went to the
+     * stories beside them or came out as unknown stories. Those pages leave the run as non-story, unflagged.
+     */
+    private function placePanels(array $groups): array
+    {
+        foreach ($groups as $gi => $g) {
+            if ($g['story'] !== null && isset($this->panels[$g['story']])) {
+                foreach ($g['pages'] as $i) {
+                    $this->sunk[$i] = true;
+                    array_find($this->items, fn(Page $p) => $p->index === $i)->kind = 'nonstory';
+                }
+                unset($groups[$gi]);
+            }
+        }
+        $taken = array_fill_keys(array_merge(...array_column($groups, 'pages') ?: [[]]), true);
+        $live = array_fill_keys(array_map(fn(Page $p) => $p->index, $this->items), true);
+        foreach ($this->panels as $story => $candidates) {
+            $page = array_find($candidates, fn(int $i) => isset($live[$i]) && !isset($taken[$i]));
+            if ($page !== null) {
+                $taken[$page] = true;
+                $groups[] = ['pages' => [$page], 'story' => $story, 'panel' => true];
+            }
+        }
+        usort($groups, fn(array $a, array $b) => $a['pages'][0] <=> $b['pages'][0]);
+        return $groups;
+    }
+
     /** Mark pages with their story, and say what looks wrong. */
     private function label(array $groups, array $taken): array
     {
@@ -369,6 +404,10 @@ final class Segmenter
             $endEvidence = $this->end[$jb] > 0 || ($this->start[$jb + 1] ?? 0) > 0;
             $length = array_sum(array_map(fn(int $i) => $byIndex[$i]->length(), $g['pages']));
             $g['episode'] = null;
+            if ($g['panel'] ?? false) { // a panel on another page: no length or boundary to judge
+                $g['episode'] = $this->expected[$s]['episode'];
+                continue;
+            }
             if ($s === null) {
                 $flags[] = "unknown story at pages $a-$b";
             } else {
@@ -400,7 +439,7 @@ final class Segmenter
         $used = array_filter(array_column($groups, 'story'), fn(?int $s) => $s !== null);
         foreach ($this->stories as $e => $story) {
             if (!in_array($e, $used, true)) {
-                if ($story->optional) {
+                if ($story->optional || isset($this->panels[$e])) {
                     $notes[] = "missing {$story->seriesCode()} ({$story->title})";
                 } else {
                     $flags[] = "missing {$story->seriesCode()} ({$story->title})";
@@ -409,7 +448,7 @@ final class Segmenter
         }
         $isStory = fn(int $t) => ($this->items[$t] ?? null)?->kind === 'story';
         foreach ($this->items as $t => $p) {
-            if ($p->kind === 'nonstory' && $p->nonStory < 0.5) {
+            if ($p->kind === 'nonstory' && $p->nonStory < 0.5 && !isset($this->sunk[$p->index])) {
                 $comic = !$p->editorial && $p->lowerCase < 0.3 && $p->wordCount < 200;
                 if ($comic && ($isStory($t - 1) || $isStory($t + 1))) {
                     $flags[] = "page {$p->index} dropped without evidence";
@@ -417,7 +456,7 @@ final class Segmenter
                     $notes[] = "page {$p->index} dropped without evidence";
                 }
             }
-            if ($p->kind === 'story' && $p->nonStory >= 2.5) {
+            if ($p->kind === 'story' && $p->nonStory >= 2.5 && ($p->story === null || !isset($this->panels[$p->story]))) {
                 $edge = !$isStory($t - 1) || !$isStory($t + 1) || $this->items[$t - 1]->group !== $p->group
                     || $this->items[$t + 1]->group !== $p->group;
                 if ($p->nonStory >= 3.5 && $edge) {

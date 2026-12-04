@@ -63,6 +63,7 @@ final readonly class Config
                 contents: $i['contents'] ?? null,
                 scan: $i['scan'] ?? true,
                 listHeadings: array_values(array_map('strval', (array) ($i['list_headings'] ?? []))),
+                panelStories: array_values(array_map('strval', (array) ($i['panel_stories'] ?? []))),
             );
         }
         $signIn = $c['sign_in'] ?? 'accounts';

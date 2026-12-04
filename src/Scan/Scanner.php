@@ -139,6 +139,10 @@ final class Scanner
         if ($numbering === 'volume' && preg_match('/\bv(?:ol(?:ume)?)?\.?\s*(\d+)\D+(\d+)/i', $stem, $m)) {
             return (int) $m[1] * 1000 + (int) $m[2];
         }
+        // "Title 12b - Annual 2002": an annual or special filed after issue 12, an issue of its own read after it
+        if (preg_match('/(?<!\w)(\d{1,4})b(?:\s+-\s+.*)?$/i', trim($stem), $m)) {
+            return \ComicReader\Numbering::EXTRA + (int) $m[1];
+        }
         return preg_match_all('/\d+/', $stem, $m) ? (int) end($m[0]) : null;
     }
 
@@ -197,11 +201,12 @@ final class Scanner
                 $this->listAliases($number, IssueList::learn($pages, $headings, $stories));
             }
             $expected = $many ? $stories ?? [] : [$stories[0] ?? self::storyFromName($file)];
-            $titleWords = $this->learned->titleWords($number);
+            $titleWords = Learned::USE_TITLE_WORDS ? $this->learned->titleWords($number) : [];
+            $panels = $many ? $this->panels($pages, $expected, $headings) : [];
             $lengths = $this->learned->lengths($expected, $number);
-            $cut = function (array $reads) use ($pages, $expected, $number, $many, $stories, $listed, $titleWords, $lengths): array {
+            $cut = function (array $reads) use ($pages, $expected, $number, $many, $stories, $listed, $titleWords, $lengths, $panels): array {
                 Features::measure($pages, $expected, $titleWords);
-                $segmenter = new Segmenter($pages, $expected, $number, $reads, $lengths);
+                $segmenter = new Segmenter($pages, $expected, $number, $reads, $lengths, $panels);
                 $result = $many ? $segmenter->segment() : $segmenter->singleStory();
                 if ($many && $stories === null && $this->imprint->contents !== null) {
                     $result['flags'][] = 'no contents list';
@@ -328,6 +333,28 @@ final class Scanner
                 }
             }
         }
+    }
+
+    /**
+     * The pages each panel story ('panel_stories') may go on: those printing its name, then the contents page.
+     * @param list<Page> $pages
+     * @param list<Story> $expected
+     * @return array<int, list<int>> story index => page indexes, best first
+     */
+    private function panels(array $pages, array $expected, array $headings): array
+    {
+        $panelNames = array_map(fn(string $n) => Features::norm($n), $this->imprint->panelStories);
+        $out = [];
+        foreach ($expected as $k => $s) {
+            $name = Features::norm($s->series);
+            if ($name === '' || !in_array($name, $panelNames, true)) {
+                continue;
+            }
+            $named = array_filter($pages, fn(Page $p) => str_contains(Features::norm($p->text()), $name));
+            $contents = array_filter(array_slice($pages, 0, IssueList::LOOK), fn(Page $p) => IssueList::isContentsPage($p, $headings));
+            $out[$k] = array_values(array_unique(array_map(fn(Page $p) => $p->index, [...$named, ...$contents])));
+        }
+        return $out;
     }
 
     /** @param list<Story> $expected */

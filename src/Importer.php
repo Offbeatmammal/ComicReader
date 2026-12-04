@@ -187,6 +187,10 @@ final class Importer
                 $ids[$p['name']] = ['id' => (int) $this->pdo->lastInsertId(), 'manual' => false];
             }
         }
+        // An archive that gained pages (a better copy replaced it) is checked again: its new pages nobody has seen.
+        if ($existing && array_diff_key($ids, $existing)) {
+            $this->pdo->prepare("UPDATE issue SET status = 'review' WHERE id = ? AND status = 'verified'")->execute([$issueId]);
+        }
         // Entries that vanished from the archive are flagged, never dropped: an edit may refer to them.
         $gone = array_diff_key($existing, $ids);
         if ($gone) {

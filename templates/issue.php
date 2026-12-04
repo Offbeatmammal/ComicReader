@@ -190,6 +190,9 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
   <?php $kindLabels = ComicReader\PageKind::labels(); ?>
   <ol class="sheet" data-zoom>
     <?php foreach ($pages as $p):
+        // a page gone from the archive that holds nothing (no story, no edit) is a leftover of another file once
+        // read under this number (an annual numbered "1763b"): nothing to check
+        if ($p['missing'] && $p['episode_id'] === null && $p['source'] !== 'manual') continue;
         $c = $p['episode_id'] === null ? null : ($colours[$p['episode_id']] ?? null);
         $unplaced = $p['series_name'] === null && $p['kind'] === 'story' && !$p['hidden']; // story, but in no story: to fix
         $tag = $p['series_name'] ?? ($unplaced ? 'no story' : ($kindLabels[$p['kind']] ?? $p['kind']));
@@ -251,4 +254,3 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
     <script src="/edit.js?v=<?= filemtime(dirname(__DIR__) . '/public/edit.js') ?>" defer></script>
   <?php endif ?>
 </section>
-<script src="/magnify.js?v=<?= filemtime(dirname(__DIR__) . '/public/magnify.js') ?>" defer></script>

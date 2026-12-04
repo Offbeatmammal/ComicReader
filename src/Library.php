@@ -30,7 +30,8 @@ final readonly class Library
 
     /**
      * Every series of an imprint with its card details. `search` holds the story titles and creators, so the page can
-     * filter by them as you type (and the server for browsers without JavaScript): see seriesMatches().
+     * filter by them as you type (and the server for browsers without JavaScript): see seriesMatches(). A series with
+     * nothing to read is left out: what remains of a story merged elsewhere, or contents-list names no page matched.
      * @param 'name'|'first'|'episodes' $sort
      */
     public function seriesList(int $imprintId, string $sort): array
@@ -44,18 +45,19 @@ final readonly class Library
         };
         return Db::all($this->pdo, "SELECT s.id, s.code, s.name,
                 COUNT(DISTINCT a.id) AS arcs, COUNT(DISTINCT e.id) AS episodes,
-                MIN(i.number) AS first_no, MAX(i.number) AS last_no,
+                (MIN(i.seq) / 10 + CASE MIN(i.seq) % 10 WHEN 5 THEN 100000 ELSE 0 END) AS first_no, (MAX(i.seq) / 10 + CASE MAX(i.seq) % 10 WHEN 5 THEN 100000 ELSE 0 END) AS last_no,
                 (SELECT ep.page_id FROM arc a3 JOIN episode e3 ON e3.arc_id = a3.id
                     JOIN issue i3 ON i3.id = e3.issue_id JOIN episode_page ep ON ep.episode_id = e3.id
                     JOIN page p3 ON p3.id = ep.page_id
-                    WHERE a3.series_id = s.id AND p3.hidden = 0 ORDER BY i3.number, e3.number, ep.ord LIMIT 1) AS cover,
+                    WHERE a3.series_id = s.id AND p3.hidden = 0 ORDER BY i3.seq, e3.number, ep.ord LIMIT 1) AS cover,
                 (SELECT group_concat(a4.title || ' ' || replace(replace(replace(replace(a4.creators, '[', ''), ']', ''), '\"', ''), ',', ' '), ' ')
                     FROM arc a4 WHERE a4.series_id = s.id) AS search
             FROM series s
             LEFT JOIN arc a ON a.series_id = s.id
             LEFT JOIN episode e ON e.arc_id = a.id
             LEFT JOIN issue i ON i.id = e.issue_id
-            WHERE $where GROUP BY s.id ORDER BY $order", $params);
+            WHERE $where GROUP BY s.id
+            HAVING COUNT(e.id) > 0 ORDER BY $order", $params);
     }
 
     /**
@@ -111,11 +113,11 @@ final readonly class Library
     /** Arcs of a series in order, each with held/expected counts, missing numbers and a thumbnail strip. */
     public function arcs(array $series): array
     {
-        $arcs = Db::all($this->pdo, 'SELECT a.*, MIN(i.number) AS first_held,
+        $arcs = Db::all($this->pdo, 'SELECT a.*, MIN(i.seq) AS first_held,
                 SUM(i.status NOT IN (\'auto\', \'verified\')) AS unverified
             FROM arc a LEFT JOIN episode e ON e.arc_id = a.id LEFT JOIN issue i ON i.id = e.issue_id
             WHERE a.series_id = ? GROUP BY a.id
-            ORDER BY coalesce(a.number_from, first_held), a.title', [$series['id']]);
+            ORDER BY coalesce(CASE WHEN a.number_from >= 100000 THEN (a.number_from - 100000) * 10 + 5 ELSE a.number_from * 10 END, first_held), a.title', [$series['id']]);
         $inLibrary = $this->issueNumbers((int) $series['imprint_id']);
         foreach ($arcs as &$arc) {
             $arc += $this->coverage($arc, $inLibrary);
@@ -123,7 +125,7 @@ final readonly class Library
                 JOIN issue i ON i.id = e.issue_id JOIN episode_page ep ON ep.episode_id = e.id
                 JOIN page p ON p.id = ep.page_id
                 WHERE e.arc_id = ? AND e.id = (SELECT e2.id FROM episode e2 JOIN issue i2 ON i2.id = e2.issue_id
-                    WHERE e2.arc_id = ? ORDER BY i2.number, e2.number LIMIT 1)
+                    WHERE e2.arc_id = ? ORDER BY i2.seq, e2.number LIMIT 1)
                     AND p.hidden = 0
                 ORDER BY ep.ord LIMIT 8', [$arc['id'], $arc['id']]);
         }
@@ -153,7 +155,7 @@ final readonly class Library
                 e.id AS episode_id, e.number AS ep_no
             FROM episode e JOIN issue i ON i.id = e.issue_id
             JOIN episode_page ep ON ep.episode_id = e.id JOIN page p ON p.id = ep.page_id
-            WHERE e.arc_id = ? AND p.hidden = 0 ORDER BY i.number, e.number, ep.ord LIMIT ? OFFSET ?', [$arcId, $limit, $offset]);
+            WHERE e.arc_id = ? AND p.hidden = 0 ORDER BY i.seq, e.number, ep.ord LIMIT ? OFFSET ?', [$arcId, $limit, $offset]);
     }
 
     /** One page of issues with their cover: the first page marked cover, else the first page of the scan. */
@@ -169,8 +171,8 @@ final readonly class Library
             FROM arc a JOIN episode e ON e.arc_id = a.id JOIN issue i ON i.id = e.issue_id
             JOIN episode_page ep ON ep.episode_id = e.id JOIN page p ON p.id = ep.page_id
             WHERE a.series_id = ? AND p.hidden = 0
-            ORDER BY coalesce(a.number_from, (SELECT MIN(i2.number) FROM episode e2 JOIN issue i2 ON i2.id = e2.issue_id
-                WHERE e2.arc_id = a.id)), a.title, i.number, e.number, ep.ord LIMIT ? OFFSET ?', [$seriesId, $limit, $offset]);
+            ORDER BY coalesce(CASE WHEN a.number_from >= 100000 THEN (a.number_from - 100000) * 10 + 5 ELSE a.number_from * 10 END, (SELECT MIN(i2.seq) FROM episode e2 JOIN issue i2 ON i2.id = e2.issue_id
+                WHERE e2.arc_id = a.id)), a.title, i.seq, e.number, ep.ord LIMIT ? OFFSET ?', [$seriesId, $limit, $offset]);
     }
 
     /** Page n (1-based) of a read, as the reader numbers them, for a bookmark's thumbnail. */
@@ -195,7 +197,7 @@ final readonly class Library
             FROM issue i
             LEFT JOIN page c ON c.id = (SELECT p.id FROM page p WHERE p.issue_id = i.id AND p.missing = 0 AND p.hidden = 0
                 ORDER BY p.kind = 'cover' DESC, p.pos LIMIT 1)
-            WHERE i.imprint_id = ? AND " . self::UNREAD . " ORDER BY i.number $order LIMIT ? OFFSET ?",
+            WHERE i.imprint_id = ? AND " . self::UNREAD . " ORDER BY i.seq $order LIMIT ? OFFSET ?",
             [$imprintId, $unreadFor, $unreadFor, $limit, $offset]);
     }
 
@@ -206,10 +208,11 @@ final readonly class Library
      */
     public function issuePosition(int $imprintId, int $n, bool $oldestFirst): array
     {
-        $before = (int) Db::one($this->pdo, 'SELECT COUNT(*) AS n FROM issue WHERE imprint_id = ? AND number '
-            . ($oldestFirst ? '<' : '>') . ' ?', [$imprintId, $n])['n'];
-        $nearest = Db::one($this->pdo, 'SELECT number FROM issue WHERE imprint_id = ? ORDER BY abs(number - ?), number LIMIT 1',
-            [$imprintId, $n])['number'] ?? null;
+        $seq = Numbering::seq($n);
+        $before = (int) Db::one($this->pdo, 'SELECT COUNT(*) AS n FROM issue WHERE imprint_id = ? AND seq '
+            . ($oldestFirst ? '<' : '>') . ' ?', [$imprintId, $seq])['n'];
+        $nearest = Db::one($this->pdo, 'SELECT number FROM issue WHERE imprint_id = ? ORDER BY abs(seq - ?), seq LIMIT 1',
+            [$imprintId, $seq])['number'] ?? null;
         return [$before, $nearest === null ? null : (int) $nearest];
     }
 
@@ -265,7 +268,7 @@ final readonly class Library
     {
         $arcs = Db::all($this->pdo, 'SELECT a.id, a.title FROM arc a JOIN episode e ON e.arc_id = a.id JOIN issue i ON i.id = e.issue_id
             WHERE a.series_id = (SELECT series_id FROM arc WHERE id = ?)
-            GROUP BY a.id ORDER BY coalesce(a.number_from, MIN(i.number)), a.title', [$arcId]);
+            GROUP BY a.id ORDER BY coalesce(CASE WHEN a.number_from >= 100000 THEN (a.number_from - 100000) * 10 + 5 ELSE a.number_from * 10 END, MIN(i.seq)), a.title', [$arcId]);
         $k = array_search($arcId, array_map('intval', array_column($arcs, 'id')), true);
         $next = $k === false ? null : ($arcs[$k + 1] ?? null);
         return $next ? ['title' => self::title($next['title'])] + $next : null;
@@ -274,9 +277,9 @@ final readonly class Library
     public function neighbour(array $issue, int $dir): ?int
     {
         $sql = $dir < 0
-            ? 'SELECT id FROM issue WHERE imprint_id = ? AND number < ? ORDER BY number DESC LIMIT 1'
-            : 'SELECT id FROM issue WHERE imprint_id = ? AND number > ? ORDER BY number LIMIT 1';
-        return Db::one($this->pdo, $sql, [$issue['imprint_id'], $issue['number']])['id'] ?? null;
+            ? 'SELECT id FROM issue WHERE imprint_id = ? AND seq < (SELECT seq FROM issue WHERE id = ?) ORDER BY seq DESC LIMIT 1'
+            : 'SELECT id FROM issue WHERE imprint_id = ? AND seq > (SELECT seq FROM issue WHERE id = ?) ORDER BY seq LIMIT 1';
+        return Db::one($this->pdo, $sql, [$issue['imprint_id'], $issue['id']])['id'] ?? null;
     }
 
     /**
@@ -389,7 +392,7 @@ final readonly class Library
             FROM page p JOIN issue i ON i.id = p.issue_id
             WHERE p.kind = 'story' AND p.hidden = 0 AND p.missing = 0
               AND NOT EXISTS (SELECT 1 FROM episode_page ep WHERE ep.page_id = p.id)
-            GROUP BY i.id ORDER BY i.imprint_id, i.number");
+            GROUP BY i.id ORDER BY i.imprint_id, i.seq");
         return array_values(array_filter($rows, fn(array $r) => $imprintIds === null || in_array((int) $r['imprint_id'], $imprintIds, true)));
     }
 

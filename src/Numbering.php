@@ -10,6 +10,8 @@ namespace ComicReader;
  *  - volume: stored as volume * 1000 + issue (the scanner reads "v3 012" in a file name so). Shown "3.12" while
  *            issues restart in each volume, and as the bare number from 100 up, where numbering carried on across
  *            volumes (a volume 5 that starts at #201 stores 5201, shown as "201").
+ * Either way an extra issue filed under the number before it (an annual "12b") is stored as EXTRA + 12 and shown
+ * "12b"; issue.seq puts it between 12 and 13.
  */
 final class Numbering
 {
@@ -26,9 +28,20 @@ final class Numbering
         return (self::$schemes[$label] ?? 'plain') === 'volume';
     }
 
+    public const int EXTRA = 100000;
+
+    /** Reading order, as issue.seq stores it: an extra issue half a step after the one it is filed under. */
+    public static function seq(int $n): int
+    {
+        return $n >= self::EXTRA ? ($n - self::EXTRA) * 10 + 5 : $n * 10;
+    }
+
     public static function format(string $label, int|string $n): string
     {
         $n = (int) $n;
+        if ($n >= self::EXTRA) {
+            return ($n - self::EXTRA) . 'b';
+        }
         if (!self::isVolume($label) || $n < 1000) {
             return (string) $n;
         }
@@ -42,6 +55,9 @@ final class Numbering
         $text = trim($text);
         if (self::isVolume($label) && preg_match('/^(\d+)\.(\d+)$/', $text, $m)) {
             return [(int) $m[1] * 1000 + (int) $m[2]];
+        }
+        if (preg_match('/^(\d+)b$/i', $text, $m)) {
+            return [self::EXTRA + (int) $m[1]];
         }
         if (!preg_match('/^\d+$/', $text)) {
             return [];

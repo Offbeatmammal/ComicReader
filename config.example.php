@@ -38,6 +38,8 @@ return [
         //   'gcd_series'   => 162,         contents from the Grand Comics Database series with this id (see 'gcd')
         //   'list_headings' => ['THIS WEEK'], headings of the issues' own contents page, besides IN THIS ISSUE and
         //                                    CONTENTS (read when no contents source knows an issue; docs/plugins.md)
+        //   'panel_stories' => ['Robot Life'], series printed as a panel on another page (often the contents page),
+        //                                    so never given a page of their own (docs/plugins.md)
     ],
 
     // Your Grand Comics Database account (register at www.comics.org), for imprints with 'gcd_series'. Without one

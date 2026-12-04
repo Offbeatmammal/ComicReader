@@ -54,6 +54,18 @@ the page that matched nothing is paired with the one expected series nothing els
 or read alike. Once two issues agree on a pairing, it is used for the issues that only have the page. The pairings
 are kept per issue in `{index}/list_aliases.json`, and a rescan of an issue replaces that issue's pairings.
 
+Some titles print a one-panel strip on another page, often the contents page. Left alone, the scanner gives it a page
+of its own and takes that page from another story. Name such series per imprint:
+
+```php
+'panel_stories' => ['Robot Life'],
+```
+
+Such a story goes on the page that prints its name, or else on the issue's contents page among the first six pages.
+It only takes a page that no other story has. If neither page is found it is left out, and it is not flagged as
+missing. Any pages the first cut gave it, such as a next-issue preview or a house ad, become non-story pages and are
+not flagged.
+
 An issue named this way is flagged "story names read from the issue's own contents page: check them". The review
 queue counts it as minor, so one tap on Looks right confirms it. The flag clears once every story page has been set
 by hand.

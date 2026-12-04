@@ -80,7 +80,7 @@ button { padding: .4rem .8rem; border: 1px solid var(--line); border-radius: 6px
 button:hover, .button:hover { border-color: var(--link); }
 @media (pointer: coarse) { button:not(.link), .button { min-height: 44px; } }
 
-.cards { list-style: none; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(11rem, 45%), 1fr)); } /* two across on a phone */
+.cards { list-style: none; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(min(11rem * var(--thumbs, 1), 45% * var(--thumbs, 1), 100%), 1fr)); } /* two across on a phone; --thumbs: magnify.js */
 .cards li { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: .6rem; display: grid; gap: .3rem; align-content: start; }
 .cards a { display: grid; gap: .4rem; text-decoration: none; }
 /* Every card image in the same portrait box, so labels line up whatever the image's shape. A spread shows its left
@@ -266,7 +266,7 @@ button:disabled:hover { border-color: var(--line); } /* no hover change: it can'
 .switch { display: inline-flex; flex-wrap: wrap; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin: .25rem 0 1rem; }
 .switch a { padding: .5rem 1.1rem; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; }
 .switch a[aria-current] { background: var(--link); color: var(--bg); font-weight: 600; }
-.covers { grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); }
+.covers { grid-template-columns: repeat(auto-fill, minmax(min(9rem * var(--thumbs, 1), 100%), 1fr)); }
 /* Every cover in the same portrait box so the labels line up; a wraparound (spread) cover shows its right half,
    which is the front. */
 .covers img { object-position: right center; }
@@ -278,7 +278,7 @@ button:disabled:hover { border-color: var(--line); } /* no hover change: it can'
 .pager a { min-height: 44px; display: inline-flex; align-items: center; }
 
 .strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; }
-.strip img, .sheet img { display: block; height: auto; max-width: none; background: var(--line); }
+.strip img, .sheet img { display: block; height: auto; max-width: none; background: var(--line); zoom: var(--thumbs, 1); }
 
 .sheet { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; }
 .sheet li { border-top: 6px solid var(--other); font-size: .8rem; width: min-content; } /* as wide as its page: long story names wrap */
@@ -342,7 +342,16 @@ button:disabled:hover { border-color: var(--line); } /* no hover change: it can'
 @media (prefers-reduced-motion: reduce) { .more > summary::before { transition: none; } }
 @media (prefers-reduced-motion: reduce) { .reader .topbar, .reader .controls { transition: none; } }
 
-/* magnify.js: a thumbnail's page shown large on hover */
+/* magnify.js: a thumbnail's page shown large on hover; the per-device thumbnail size buttons */
+.cards a > img, .cards a > .mag { grid-area: 1 / 1; } /* the magnifier sits on the cover's bottom-right corner */
+.cards .mag { align-self: end; justify-self: end; margin: 6px; width: 36px; height: 36px; display: grid; place-items: center;
+  border-radius: 50%; background: var(--card); color: var(--fg); border: 1px solid var(--line); box-shadow: 0 2px 6px rgb(0 0 0 / .3);
+  opacity: 0; transition: opacity .15s; }
+.cards .mag svg { pointer-events: none; }
+.cards li:hover .mag, .cards a:focus-visible .mag { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .cards .mag { transition: none; } }
+.thumb-size { display: flex; align-items: center; gap: .4rem; font-size: .85rem; color: var(--muted); }
+.thumb-size button { min-width: 44px; min-height: 44px; font-size: 1.1rem; }
 .magnify { position: fixed; z-index: 50; margin: 0; padding: 4px; background: var(--card); border: 1px solid var(--line);
   box-shadow: 0 6px 24px rgb(0 0 0 / .35); pointer-events: none; }
 .magnify img { display: block; max-width: none; background: var(--line); }
@@ -369,10 +378,10 @@ p.muted { color: var(--muted); }
 .more .jump label { display: flex; align-items: center; gap: .5rem; flex: 1; min-width: 0; }
 .more .jump select { flex: 1; min-width: 0; }
 .more form { margin: 0; }
-.more .reader-bar > form:not(.jump) button, .more .reader-bar > button, .more #fit {
+.more .reader-bar > form:not(.jump) button, .more .reader-bar > button, .more #fit, .more #whole-issue {
   width: 100%; justify-content: center; padding: .5rem .75rem; font: inherit; border-radius: 8px;
   background: #262626; color: #eee; border: 1px solid #555; text-decoration: none; text-align: center; }
-.more .reader-bar > form:not(.jump) button:hover, .more .reader-bar > button:hover, .more #fit:hover { background: #333; }
+.more .reader-bar > form:not(.jump) button:hover, .more .reader-bar > button:hover, .more #fit:hover, .more #whole-issue:hover { background: #333; }
 .more #pin button[aria-pressed="true"] { border-color: var(--pin, #e5b143); }
 .more #offline-status { grid-column: 1 / -1; text-align: center; font-size: .85rem; color: #bbb; }
 .more #offline-status:empty { display: none; }

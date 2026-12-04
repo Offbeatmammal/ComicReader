@@ -106,6 +106,10 @@ $serial = $config->imprint('serial');
 // ---- scanning ---------------------------------------------------------------------------------------------------
 $check(Scanner::files($anthology) === [1 => 'Test Comics 001 (1941).cbz', 2 => 'Test Comics 002.cbz'],
     'issue numbers come from file names, ignoring years in brackets');
+$check(Scanner::numberOf('Title 12b - Annual 2002.cbz') === Numbering::EXTRA + 12 && Scanner::numberOf('Title 12.cbz') === 12
+    && Numbering::format('Issue', Numbering::EXTRA + 12) === '12b' && Numbering::candidates('Issue', '12b') === [Numbering::EXTRA + 12]
+    && Numbering::seq(12) < Numbering::seq(Numbering::EXTRA + 12) && Numbering::seq(Numbering::EXTRA + 12) < Numbering::seq(13),
+    'an annual numbered "12b" is its own issue, read between 12 and 13');
 $check(Scanner::numberOf('Vol 3 #012.cbz', 'volume') === 3012 && Scanner::numberOf('Title v2 05.cbr', 'volume') === 2005,
     'volume numbering reads "v2 05" as 2005');
 $named = Scanner::storyFromName('Star Patrol - The Lost Moon 01.cbz');
@@ -206,6 +210,15 @@ $reads = [1 => new Answer('story', true, 'Jungle Girl'), 2 => new Answer('story'
     6 => new Answer('story')];
 $check($cut([]) === '0:1,2 1:3,4,5,6' && $cut($reads) === '1:1,2,3,4 0:5,6',
     'model reads re-cut an issue printed in another order: ' . $cut($reads));
+// a panel story ('panel_stories') gives up whatever run the cut gave it (unflagged): it goes on the first free page it may go on
+$panelExpected = [...$expected, new Story('Robot Life', 'Oil Change', pages: 1)];
+$letters = new Scan\Page(7, 'p07.jpg', 700, 1000, false, array_map(fn(int $k) => new Word('letters', $k / 400, 0.5, 90), range(1, 300)));
+$panelPagesIn = [...$cutPages, $letters]; // a letters page: prose, so the cut leaves it out of every story
+Scan\Features::measure($panelPagesIn, $panelExpected);
+$panelCut = (new Scan\Segmenter($panelPagesIn, $panelExpected, 1, [], [], [2 => [3, 0, 7]]))->segment();
+$panelPages = array_merge(...array_map(fn(array $g) => $g['story'] === 2 ? $g['pages'] : [], $panelCut['groups']));
+$check($panelPages === [7] && !array_filter($panelCut['flags'], fn(string $f) => str_contains($f, 'ROBOTLIFE') || str_contains($f, 'dropped')),
+    'a panel story goes on a page no other story has, with no length or missing flag: ' . json_encode($panelCut['groups']));
 $check(Reviewer::sameStory(new Answer('story', true, 'STAR PATR0L'), new Story('Star Patrol'))
     && !Reviewer::sameStory(new Answer('story', true, 'Jungle Girl'), new Story('Star Patrol')), 'model answers match stories despite misreads');
 

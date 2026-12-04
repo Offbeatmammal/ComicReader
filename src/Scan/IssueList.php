@@ -23,7 +23,7 @@ final class IssueList
 {
     public const array HEADINGS = ['IN THIS ISSUE', 'CONTENTS'];
     public const string FLAG = "story names read from the issue's own list";
-    private const int LOOK = 6;              // pages from the front to look at
+    public const int LOOK = 6;              // pages from the front to look at
     private const float LINE = 0.008;        // same line: this close in page height
     private const float GAP = 0.12;          // a gap this wide along a line is the next column
 
@@ -37,7 +37,6 @@ final class IssueList
      */
     public static function read(array $pages, array $headings, array $known, array $aliases = []): array
     {
-        $keys = array_filter(array_map(self::letters(...), $headings));
         $names = [];
         foreach ($known as $name) {
             $names[self::norm($name)] ??= $name;
@@ -48,9 +47,7 @@ final class IssueList
         }
         foreach (array_slice($pages, 0, self::LOOK) as $page) {
             // headings are lettered in capitals: "the contents of" in a reader's letter is not one
-            $caps = array_filter($page->words, fn(Word $w) => $w->text === mb_strtoupper($w->text));
-            $text = self::letters(implode(' ', array_map(fn(Word $w) => $w->text, $caps)));
-            if ($text === '' || !array_filter($keys, fn(string $k) => str_contains($text, $k))) {
+            if (!self::isContentsPage($page, $headings)) {
                 continue;
             }
             $stories = self::headed($page->words, $names) ?: self::named($page->words, $names);
@@ -59,6 +56,15 @@ final class IssueList
             }
         }
         return [];
+    }
+
+    /** Is this the issue's contents page: one of the headings, in capitals? */
+    public static function isContentsPage(Page $page, array $headings): bool
+    {
+        $keys = array_filter(array_map(self::letters(...), $headings));
+        $caps = array_filter($page->words, fn(Word $w) => $w->text === mb_strtoupper($w->text));
+        $text = self::letters(implode(' ', array_map(fn(Word $w) => $w->text, $caps)));
+        return $text !== '' && (bool) array_filter($keys, fn(string $k) => str_contains($text, $k));
     }
 
     /**

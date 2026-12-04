@@ -53,6 +53,7 @@ $current = $starts ? max($starts) : 0; // first page of the story being read
         <button>Go</button>
       </form>
     <?php endif ?>
+    <?php if ($issues): ?><a id="whole-issue" href="/read/issue/<?= $page['issue'] ?>/?at=<?= $page['id'] ?>">Read the whole <?= h($issues[$page['issue']]) ?></a><?php endif ?>
     <a id="fit" href="<?= h($base . $n . ($fit === 'w' ? '' : '?fit=w')) ?>">Fit <?= $fit === 'w' ? 'page' : 'width' ?></a>
     <button type="button" id="fullscreen" hidden>Full screen</button>
     <form method="post" action="/bookmark" id="pin">
@@ -115,6 +116,6 @@ $current = $starts ? max($starts) : 0; // first page of the story being read
 </div>
 
 <script type="application/json" id="arc-data"><?= json_encode(
-    ['base' => $base, 'title' => $title, 'n' => $n, 'fit' => $fit, 'pages' => $client, 'csrf' => $csrf, 'end' => $end, 'furthest' => $furthest],
+    ['base' => $base, 'title' => $title, 'n' => $n, 'fit' => $fit, 'pages' => $client, 'csrf' => $csrf, 'end' => $end, 'furthest' => $furthest, 'issues' => $issues ?: null],
     JSON_HEX_TAG | JSON_HEX_AMP | JSON_THROW_ON_ERROR) ?></script>
 <script src="/reader.js?v=<?= filemtime(dirname(__DIR__) . '/public/reader.js') ?>" defer></script>

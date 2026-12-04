@@ -311,7 +311,7 @@ final readonly class App
         return $this->renderReader("/read/arc/{$arc['id']}/", Library::title($arc['title'], $arc['series_name']), $pages, $n, $crumbs, [
             'next' => $next ? ["Next story: {$next['title']}", "/read/arc/{$next['id']}/1"] : null,
             'back' => ["Back to {$arc['series_name']}", "/series/{$arc['series_id']}"],
-        ]);
+        ], $arc['number_label']);
     }
 
     /** Read a whole series, story after story; the story list jumps between stories. */
@@ -332,7 +332,7 @@ final readonly class App
         return $this->renderReader("/read/series/{$series['id']}/", $series['name'], $pages, $n, [
             [$series['imprint_name'], "/i/{$series['imprint_code']}"],
             [$series['name'], "/series/{$series['id']}"],
-        ], ['back' => ["Back to {$series['name']}", "/series/{$series['id']}"]]);
+        ], ['back' => ["Back to {$series['name']}", "/series/{$series['id']}"]], $series['number_label']);
     }
 
     /** Read one issue cover to cover, every page in scan order. The story list jumps between its stories. */
@@ -373,8 +373,12 @@ final readonly class App
     /**
      * @param list<array{id: int, w: ?int, h: ?int, spread: int, label: string, jump?: bool}> $pages in reading order
      */
-    /** @param array{next?: ?array{0: string, 1: string}, back?: array{0: string, 1: string}} $end links after the last page */
-    private function renderReader(string $base, string $title, array $pages, string $n, array $crumbs, array $end = []): ?string
+    /**
+     * @param array{next?: ?array{0: string, 1: string}, back?: array{0: string, 1: string}} $end links after the last page
+     * @param ?string $numberLabel for reads across issues: offers the whole issue holding the page on screen
+     */
+    private function renderReader(string $base, string $title, array $pages, string $n, array $crumbs, array $end = [],
+        ?string $numberLabel = null): ?string
     {
         if ($n === '') { // the story list submits ?go=N; ?at=<page id> opens the read at that page
             $at = array_search((int) ($_GET['at'] ?? 0), array_map(fn(array $p) => (int) $p['id'], $pages), true);
@@ -395,6 +399,7 @@ final readonly class App
         $fit = ($_GET['fit'] ?? '') === 'w' ? 'w' : 'page'; // page = whole page (spreads: full height), w = width
         $jump = [];
         $client = []; // compact page list for reader.js, which turns pages without reloading
+        $issues = []; // issue id => "Issue 37", for "Read the whole Issue 37"
         $last = null;
         foreach ($pages as $k => $p) {
             if ($p['label'] !== $last && ($p['jump'] ?? true)) {
@@ -403,6 +408,9 @@ final readonly class App
             $last = $p['label'];
             $client[] = ['id' => $p['id'], 'w' => $p['w'], 'h' => $p['h'], 'spread' => (bool) $p['spread'], 'label' => $p['label'],
                 'issue' => (int) $p['issue_id']];
+            if ($numberLabel !== null) {
+                $issues[(int) $p['issue_id']] ??= issueName($numberLabel, $p['number']);
+            }
         }
         $crumbs[] = ["Page $n", null];
         $marks = new Bookmarks($this->pdo);
@@ -413,7 +421,7 @@ final readonly class App
         return View::render('reader', "$title: page $n", $crumbs, [
             'bodyClass' => 'reader', 'base' => $base, 'title' => $title, 'page' => $client[$i],
             'pinned' => (bool) ($mark['pinned'] ?? false), 'markable' => $markable, 'furthest' => min((int) ($mark['page'] ?? 0), count($client)),
-            'n' => $i + 1, 'total' => count($client), 'fit' => $fit, 'jump' => $jump, 'client' => $client,
+            'n' => $i + 1, 'total' => count($client), 'fit' => $fit, 'jump' => $jump, 'client' => $client, 'issues' => $issues,
             'end' => ['next' => $end['next'] ?? null, 'back' => $end['back'] ?? null],
         ]);
     }

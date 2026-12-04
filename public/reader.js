@@ -13,7 +13,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   const $ = (s) => document.querySelector(s);
   const body = document.body, stage = $('#stage'), label = $('#label'), scrub = $('#scrub');
   const prevLink = $('a[rel="prev"]'), nextLink = $('a[rel="next"]'), fitLink = $('#fit'), hint = $('#hint');
-  const endNote = $('#reader-end'), resumeNote = $('#resume');
+  const endNote = $('#reader-end'), resumeNote = $('#resume'), wholeIssue = $('#whole-issue');
   const crumb = $('nav [aria-current="page"]'), jump = $('#jump'), episode = jump?.querySelector('select'); // no story list when there is only one
   const BUCKETS = [800, 1200, 1600, 2000, 2800, 4000]; // few widths, so the server cache stays small
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -232,6 +232,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
       for (const s of resumeNote.querySelectorAll('.furthest')) s.textContent = reached;
       resumeNote.querySelector('a').href = `${base}${reached}${q}`;
     }
+    if (wholeIssue) [wholeIssue.href, wholeIssue.textContent] = [`/read/issue/${p.issue}/?at=${p.id}`, `Read the whole ${data.issues[p.issue]}`];
     fitLink.textContent = fit === 'w' ? 'Fit page' : 'Fit width';
     fitLink.href = `${base}${num}${fit === 'w' ? '' : '?fit=w'}`;
     document.dispatchEvent(new CustomEvent('reader:page', { detail: p })); // edit.js follows the page on screen

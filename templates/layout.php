@@ -51,6 +51,7 @@ use function ComicReader\h;
 </main>
 <footer>Comic Reader · private library</footer>
 <?php if ($user): ?><script src="/app.js?v=<?= filemtime(dirname(__DIR__) . '/public/app.js') ?>" defer></script><?php endif ?>
+<?php if ($user && $bodyClass !== 'reader'): // thumbnails: hover to see a page large, pinch or − + to resize ?><script src="/magnify.js?v=<?= filemtime(dirname(__DIR__) . '/public/magnify.js') ?>" defer></script><?php endif ?>
 <?php if ($canEdit): ?><script src="/arm.js?v=<?= filemtime(dirname(__DIR__) . '/public/arm.js') ?>" defer></script><?php endif ?>
 </body>
 </html>

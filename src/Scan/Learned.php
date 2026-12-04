@@ -19,6 +19,8 @@ use ComicReader\Imprint;
  */
 final class Learned
 {
+    /** Off: measured on a 2,000-issue library (1,362 checked) it moved checked story pages and fixed none */
+    public const bool USE_TITLE_WORDS = false;
     private const int BACK = 4;          // issues back to look for a story's last episode
     private const float TAG_DIFF = 8.0;  // of 255 at 24x32 grey: a credit page repeats within 0-2, other pages 19+
 

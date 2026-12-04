@@ -21,6 +21,8 @@ final readonly class Imprint
         public bool $scan = true,           // scanned by bin/scan.php without naming it
         /** @var list<string> extra headings that mark the issue's own contents page (Scan\IssueList) */
         public array $listHeadings = [],
+        /** @var list<string> series printed as a panel on another page, not a page of their own (Scan\Segmenter) */
+        public array $panelStories = [],
     ) {}
 
     public function thumbPath(int $number, string $thumb): string

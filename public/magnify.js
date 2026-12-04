@@ -1,5 +1,6 @@
-// Hover (or keyboard focus) on a page thumbnail shows the page large beside it, to read titles and credits.
-// Mouse and pen only: on touch the link opens the page anyway.
+// Every page with thumbnails (layout.php). Hover (or keyboard focus) on a page thumbnail shows the page large beside it, to read titles and credits.
+// Mouse and pen only: on touch the link opens the page anyway. On cover cards (series list, issues grid) only the
+// magnifier in the cover's corner does it, so moving across the grid to pick one doesn't pop pages up.
 (() => {
   'use strict';
   if (!matchMedia('(hover: hover)').matches) return;
@@ -12,6 +13,9 @@
   box.append(img);
   document.body.append(box);
   let timer = 0;
+  for (const t of document.querySelectorAll('.cards a > img[src^="/img/thumb/"]')) {
+    t.insertAdjacentHTML('afterend', '<span class="mag" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg></span>');
+  }
 
   const show = (thumb) => {
     const id = thumb.getAttribute('src').match(/^\/img\/thumb\/(\d+)$/)?.[1];
@@ -30,7 +34,10 @@
     box.hidden = false;
   };
   const hide = () => { clearTimeout(timer); box.hidden = true; };
-  const thumbIn = (e) => e.target.closest?.('a')?.querySelector('img[src^="/img/thumb/"]');
+  const thumbIn = (e) => {
+    const t = e.target.closest?.('a')?.querySelector('img[src^="/img/thumb/"]');
+    return t && t.closest('.cards') && !e.type.startsWith('focus') && !e.target.closest('.mag') ? null : t;
+  };
 
   for (const [on, off] of [['pointerover', 'pointerout'], ['focusin', 'focusout']]) {
     document.addEventListener(on, (e) => {
@@ -121,4 +128,44 @@
   });
   view.addEventListener('pointercancel', () => { x0 = null; });
   dlg.addEventListener('close', () => { img.removeAttribute('src'); });
+})();
+
+// Thumbnail size, per device: pinch a strip, sheet or cover grid to step it bigger or smaller (touch), or use the
+// "Thumbnails − +" buttons (any pointer, and the single-tap way for WCAG 2.5.1). style.css scales by --thumbs.
+(() => {
+  'use strict';
+  const SIZES = [1, 1.5, 2];
+  const AREAS = '.strip, .sheet, .cards:has(img[src^="/img/thumb/"])';
+  const first = document.querySelector(AREAS);
+  if (!first) return;
+  const root = document.documentElement;
+  let at = Math.max(0, SIZES.indexOf(Number(localStorage.getItem('cr-thumbs'))));
+  const bar = document.createElement('p');
+  bar.className = 'thumb-size';
+  bar.innerHTML = `<span id="thumb-size-label">Thumbnails</span>
+    <button type="button" data-d="-1" aria-label="Smaller thumbnails" aria-describedby="thumb-size-label">−</button>
+    <button type="button" data-d="1" aria-label="Bigger thumbnails" aria-describedby="thumb-size-label">+</button>`;
+  const set = (k) => {
+    at = Math.max(0, Math.min(SIZES.length - 1, k));
+    root.style.setProperty('--thumbs', SIZES[at]);
+    localStorage.setItem('cr-thumbs', SIZES[at]);
+    for (const b of bar.querySelectorAll('button')) b.disabled = at + Number(b.dataset.d) < 0 || at + Number(b.dataset.d) >= SIZES.length;
+  };
+  set(at);
+  (first.closest('#stories, section.episode, #sheet-pages') ?? first).before(bar); // above the list, not in its first story
+  bar.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) set(at + Number(b.dataset.d)); });
+
+  // Two fingers on thumbnails: each 40% spread or squeeze is one step. One finger (taps, scrolling) is left alone.
+  let d0 = 0;
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+  document.addEventListener('touchstart', (e) => {
+    d0 = e.touches.length === 2 && e.target.closest?.(AREAS) ? dist(e.touches) : 0;
+  }, { passive: true });
+  document.addEventListener('touchmove', (e) => {
+    if (!d0 || e.touches.length !== 2) return;
+    e.preventDefault(); // this pinch resizes the thumbnails, not the page
+    const r = dist(e.touches) / d0;
+    if (r > 1.4 || r < 0.7) { set(at + (r > 1 ? 1 : -1)); d0 = dist(e.touches); }
+  }, { passive: false });
+  document.addEventListener('touchend', () => { d0 = 0; }, { passive: true });
 })();
