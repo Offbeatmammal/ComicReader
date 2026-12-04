@@ -22,6 +22,7 @@ final readonly class Review
         'kept' => ['Looks non-story but kept', 1.0],
         'dropped' => ['Page left out', 1.0],
         'nocontents' => ['No contents list', 1.0],
+        'listed' => ['Story names read from the issue’s own list', 0.3],
         'weak' => ['Unclear story boundaries', 0.5],
         'taken' => ['Page taken back into a story', 1.0],
         'other' => ['Other', 1.0],
@@ -31,7 +32,7 @@ final readonly class Review
     public const array GROUPS = [
         'all' => 'Everything',
         'weak' => 'Only unclear story boundaries',
-        'minor' => 'Only unclear boundaries or left-out pages',
+        'minor' => 'Only unclear boundaries, left-out pages or names to confirm',
         'missing' => 'An expected story not found',
         'unknown' => 'An unexpected story',
         'count' => 'Page count off',
@@ -52,8 +53,8 @@ final readonly class Review
             ? 'pages ' . ($m[1] + 1) . '–' . ($m[2] + 1) : 'page ' . ($m[1] + 1), $flag);
         $flag = preg_replace_callback('/\b(\d+)p\b/', fn(array $m) => $m[1] . ($m[1] === '1' ? ' page' : ' pages'), $flag);
         $flag = str_replace(
-            ['expected ~', 'no contents list', 'dropped without evidence', 'unknown story at', 'looks like non-story but kept', 'weak boundaries at'],
-            ['expected about ', 'no contents list for this issue', 'left out', 'unexpected story at', 'kept, though it looks like non-story',
+            ['expected ~', "story names read from the issue's own list", 'no contents list', 'dropped without evidence', 'unknown story at', 'looks like non-story but kept', 'weak boundaries at'],
+            ['expected about ', 'story names read from the issue’s own contents page: check them', 'no contents list for this issue', 'left out', 'unexpected story at', 'kept, though it looks like non-story',
                 'unclear story boundaries at'],
             $flag);
         return preg_replace_callback('/\b[A-Z][A-Z0-9]{2,}\b/', fn(array $m) => $names[$m[0]] ?? $m[0], $flag);
@@ -75,6 +76,10 @@ final readonly class Review
             $of = array_filter($pages, fn(array $p) => $p['series_code'] === $m[1]);
             return $of === [] || count(array_filter($of, $set)) === count($of);
         }
+        if (self::kindOf($flag) === 'listed') { // settled once every story page is set by hand
+            $story = array_filter($pages, fn(array $p) => ($p['kind'] ?? null) === 'story');
+            return count(array_filter($story, $set)) === count($story);
+        }
         if (in_array(self::kindOf($flag), ['missing', 'unreadable'], true) || !preg_match('/\bpages? (\d+)(?:-(\d+))?/', $flag, $m)) {
             return false;
         }
@@ -85,6 +90,22 @@ final readonly class Review
             }
         }
         return true;
+    }
+
+    /**
+     * The pages a flag is about, for Check pages' "Tick" link: the pages it names, or the pages of the series it
+     * counts ("JD has 8p"). [] for flags about the whole issue. @return list<int> page pos, 0-based
+     */
+    public static function flagPages(string $flag, array $pages): array
+    {
+        if (preg_match('/^(\S+) has \d+p, expected/', $flag, $m)) {
+            return array_values(array_map(fn(array $p) => (int) $p['pos'],
+                array_filter($pages, fn(array $p) => $p['series_code'] === $m[1] && !$p['hidden'])));
+        }
+        if (in_array(self::kindOf($flag), ['missing', 'unreadable', 'nobarney', 'listed'], true) || !preg_match('/\bpages? (\d+)(?:-(\d+))?/', $flag, $m)) {
+            return [];
+        }
+        return range((int) $m[1], (int) ($m[2] ?? $m[1]));
     }
 
     /** An issue's status as editors see it: one word everywhere ("to check" for the scanner's "review"). */
@@ -107,6 +128,7 @@ final readonly class Review
             str_ends_with($flag, 'looks like non-story but kept') => 'kept',
             str_ends_with($flag, 'dropped without evidence') => 'dropped',
             $flag === 'no contents list' => 'nocontents',
+            str_starts_with($flag, 'story names read from') => 'listed',
             str_starts_with($flag, 'weak boundaries') => 'weak',
             str_contains($flag, ' taken back into ') => 'taken',
             default => 'other',
@@ -118,7 +140,7 @@ final readonly class Review
         $only = fn(array $allowed) => !array_diff($kinds, $allowed);
         return match ($group) {
             'weak' => $only(['weak']),
-            'minor' => $only(['weak', 'dropped']),
+            'minor' => $only(['weak', 'dropped', 'listed']),
             'missing', 'unknown', 'count' => in_array($group, $kinds, true),
             default => true,
         };

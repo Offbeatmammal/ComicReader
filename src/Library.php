@@ -180,8 +180,9 @@ final readonly class Library
         return match ($kind) {
             'arc' => $this->arcPages($id, 1, $offset)[0] ?? null,
             'series' => $this->seriesPages($id, 1, $offset)[0] ?? null,
-            'issue' => Db::one($this->pdo, 'SELECT id, spread, w, h FROM page WHERE issue_id = ? AND hidden = 0 AND missing = 0
-                ORDER BY pos LIMIT 1 OFFSET ?', [$id, $offset]),
+            'issue' => Db::one($this->pdo, 'SELECT p.id, p.spread, p.w, p.h FROM page p WHERE p.issue_id = ? AND p.hidden = 0 AND p.missing = 0
+                ORDER BY p.id = (SELECT c.id FROM page c WHERE c.issue_id = p.issue_id AND c.kind = \'cover\' AND c.missing = 0
+                    ORDER BY c.pos LIMIT 1) DESC, p.pos LIMIT 1 OFFSET ?', [$id, $offset]), // issuePages() order
             default => null,
         };
     }
@@ -238,14 +239,19 @@ final readonly class Library
             FROM issue i JOIN imprint m ON m.id = i.imprint_id WHERE i.id = ?', [$id]);
     }
 
-    /** Pages of one issue in scan order, each labelled with its episode's series and arc. */
+    /**
+     * Pages of one issue in scan order, each labelled with its episode's series and arc. The first page marked as the
+     * cover leads, wherever it was scanned (some archives put it last): later cover pages are back or inner covers.
+     */
     public function issuePages(int $issueId, bool $withHidden = false): array
     {
         return Db::all($this->pdo, 'SELECT p.*, e.id AS episode_id, e.number AS ep_no, a.id AS arc_id, a.title AS arc_title,
                 s.code AS series_code, s.name AS series_name
             FROM page p LEFT JOIN episode_page ep ON ep.page_id = p.id LEFT JOIN episode e ON e.id = ep.episode_id
             LEFT JOIN arc a ON a.id = e.arc_id LEFT JOIN series s ON s.id = a.series_id
-            WHERE p.issue_id = ? AND (? OR p.hidden = 0) ORDER BY p.pos', [$issueId, (int) $withHidden]);
+            WHERE p.issue_id = ? AND (? OR p.hidden = 0)
+            ORDER BY p.id = (SELECT c.id FROM page c WHERE c.issue_id = p.issue_id AND c.kind = \'cover\' AND c.missing = 0
+                ORDER BY c.pos LIMIT 1) DESC, p.pos', [$issueId, (int) $withHidden]);
     }
 
     /** @return array<string, string> series code => name, to put names in scanner flags */
@@ -316,6 +322,22 @@ final readonly class Library
             FROM arc a JOIN series s ON s.id = a.series_id
             WHERE s.imprint_id = ? AND (a.title LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\')
             ORDER BY s.sort_name, coalesce(a.number_from, 99999), a.title LIMIT $limit", [$imprintId, $like, $like]);
+    }
+
+    /**
+     * Names to complete "New story" with, so a series is spelt as it already is: series of the imprint containing $q,
+     * or with $series the story titles that series already has.
+     * @return list<string>
+     */
+    public function storyNames(int $imprintId, string $q, ?string $series = null): array
+    {
+        $like = '%' . addcslashes($q, '%_\\') . '%';
+        return array_column($series === null
+            ? Db::all($this->pdo, "SELECT name FROM series WHERE imprint_id = ? AND name LIKE ? ESCAPE '\\'
+                ORDER BY name NOT LIKE ? ESCAPE '\\', sort_name LIMIT 20", [$imprintId, $like, ltrim($like, '%')])
+            : Db::all($this->pdo, "SELECT a.title AS name FROM arc a JOIN series s ON s.id = a.series_id
+                WHERE s.imprint_id = ? AND s.name = ? AND a.title LIKE ? ESCAPE '\\' AND a.title <> ?
+                ORDER BY coalesce(a.number_from, 99999) DESC LIMIT 30", [$imprintId, $series, $like, Importer::UNTITLED]), 'name');
     }
 
     /** @param list<int> $pageIds @return list<int> the imprints those pages belong to */

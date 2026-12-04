@@ -47,8 +47,8 @@ final class Gcd implements Source
                 continue;
             }
             $stories[] = new Story(
-                series: $feature !== '' ? $feature : $title,
-                title: $feature !== '' ? $title : '',
+                series: Story::repair($feature !== '' ? $feature : $title),
+                title: Story::repair($feature !== '' ? $title : ''),
                 pages: is_numeric($s['page_count'] ?? null) && (float) $s['page_count'] > 0 ? (int) round((float) $s['page_count']) : null,
                 creators: self::names([$s['script'] ?? '', $s['pencils'] ?? '', $s['inks'] ?? '']),
                 source: "https://www.comics.org/issue/{$m[1]}/",

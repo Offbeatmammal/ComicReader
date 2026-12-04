@@ -17,6 +17,9 @@ final class Db
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         ]);
         $pdo->exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+        // Every transaction takes the write lock as it begins, so two writers queue (busy_timeout) instead of one
+        // failing: a deferred one that read first cannot write after another commits (an edit during an import).
+        $pdo->setAttribute(\Pdo\Sqlite::ATTR_TRANSACTION_MODE, \Pdo\Sqlite::TRANSACTION_MODE_IMMEDIATE);
         self::migrate($pdo);
         return $pdo;
     }

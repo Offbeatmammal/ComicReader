@@ -44,7 +44,7 @@ final readonly class Editor
                 'kind' => $this->setKind($in, PageKind::tryFrom($opts['kind'] ?? '')
                     ?? throw new \InvalidArgumentException('Choose what kind of page it is.')),
                 'assign' => $created = $this->assign($before, trim($opts['series'] ?? '') !== ''
-                    ? $this->story((int) $before[0]['issue_id'], $opts['series'], $opts['title'] ?? '')
+                    ? $this->story($this->imprintOf((int) $before[0]['issue_id']), $opts['series'], $opts['title'] ?? '')
                     : (int) ($opts['arc_id'] ?? 0)),
                 default => throw new \InvalidArgumentException('Unknown edit.'),
             };
@@ -133,6 +133,9 @@ final readonly class Editor
 
     private function restore(array $p): void
     {
+        if (isset($p['story'])) {
+            $this->restoreStory($p['story']);
+        }
         $restoreEp = $this->pdo->prepare('INSERT OR IGNORE INTO episode (id, arc_id, issue_id, number, source) VALUES (?, ?, ?, ?, ?)');
         foreach ($p['deleted'] as $e) {
             $restoreEp->execute([$e['id'], $e['arc_id'], $e['issue_id'], $e['number'], $e['source']]);
@@ -170,7 +173,9 @@ final readonly class Editor
         if ($kind === PageKind::Story) {
             throw new \InvalidArgumentException('To put a page in a story, move it to that story.');
         }
-        $this->pdo->prepare("UPDATE page SET kind = ?, source = 'manual' WHERE id IN ($in)")->execute([$kind->value]);
+        // a confirmed scanner page (the scan group's credit page) is no part of the comic: hidden from reading too
+        $hide = $kind === PageKind::Scanner ? ', hidden = 1' : '';
+        $this->pdo->prepare("UPDATE page SET kind = ?, source = 'manual'$hide WHERE id IN ($in)")->execute([$kind->value]);
         $this->pdo->exec("DELETE FROM episode_page WHERE page_id IN ($in)");
     }
 
@@ -209,14 +214,13 @@ final readonly class Editor
      * The story called "$series : $title" in an issue's title, made if it doesn't exist. A new series or story is
      * source = 'manual', so imports leave it alone; an empty one is pruned by the next import once no edit names it.
      */
-    private function story(int $issueId, string $series, string $title): int
+    private function story(int $imprintId, string $series, string $title): int
     {
         $series = trim(preg_replace('/\s+/', ' ', $series));
         $title = trim(preg_replace('/\s+/', ' ', $title)) ?: Importer::UNTITLED;
         if (mb_strlen($series) > 100 || mb_strlen($title) > 200) {
             throw new \InvalidArgumentException('That name is too long.');
         }
-        $imprintId = (int) Db::one($this->pdo, 'SELECT imprint_id FROM issue WHERE id = ?', [$issueId])['imprint_id'];
         $seriesId = Db::one($this->pdo, 'SELECT id FROM series WHERE imprint_id = ? AND name = ? COLLATE NOCASE',
             [$imprintId, $series])['id'] ?? null;
         if ($seriesId === null) {
@@ -236,6 +240,118 @@ final readonly class Editor
             $arcId = $this->pdo->lastInsertId();
         }
         return (int) $arcId;
+    }
+
+    private function imprintOf(int $issueId): int
+    {
+        return (int) Db::one($this->pdo, 'SELECT imprint_id FROM issue WHERE id = ?', [$issueId])['imprint_id'];
+    }
+
+    /**
+     * Rename a story, or merge it into the story that already has the new name (in its series or another): its pages
+     * move there (source = 'manual', so the corrections write-back carries the new name to the scanner), the expected
+     * span joins the other's, and the old story goes. An alias sends imports that still use the old name (the
+     * contents list, pages not yet checked) to the new one. One edit_log row; undo() puts it all back.
+     * @return array{0: int, 1: int} the story it is now, and the edit_log id
+     * @throws \InvalidArgumentException for an impossible edit
+     */
+    public function renameStory(int $arcId, string $series, string $title, ?int $accountId): array
+    {
+        $this->pdo->beginTransaction();
+        try {
+            $src = Db::one($this->pdo, 'SELECT a.*, s.imprint_id FROM arc a JOIN series s ON s.id = a.series_id WHERE a.id = ?', [$arcId])
+                ?? throw new \InvalidArgumentException('That story no longer exists.');
+            $existing = Db::one($this->pdo, 'SELECT a.id FROM arc a JOIN series s ON s.id = a.series_id
+                WHERE s.imprint_id = ? AND s.name = ? COLLATE NOCASE AND a.title = ? COLLATE NOCASE',
+                [$src['imprint_id'], trim($series), trim($title) ?: Importer::UNTITLED]);
+            if ($existing !== null && (int) $existing['id'] === $arcId) {
+                // the same story: only its spelling changes ("The Lost moon" -> "The Lost Moon")
+                if (trim($title) === $src['title'] || trim($title) === '') {
+                    throw new \InvalidArgumentException('That is its name already.');
+                }
+                $this->pdo->prepare('UPDATE arc SET title = ?, source = \'manual\' WHERE id = ?')->execute([trim($title), $arcId]);
+                $pages = array_column(Db::all($this->pdo, 'SELECT ep.page_id FROM episode e JOIN episode_page ep ON ep.episode_id = e.id
+                    WHERE e.arc_id = ?', [$arcId]), 'page_id');
+                $before = $pages ? $this->snapshot(array_map('intval', $pages)) : [];
+                if ($pages) {
+                    $this->pdo->exec("UPDATE page SET source = 'manual' WHERE id IN (" . implode(',', array_map('intval', $pages)) . ')');
+                }
+                $this->pdo->prepare('INSERT INTO arc_alias (series_id, title, arc_id) VALUES (?, ?, ?)
+                    ON CONFLICT (series_id, title) DO UPDATE SET arc_id = excluded.arc_id')->execute([$src['series_id'], $src['title'], $arcId]);
+                $payload = ['pages' => $before, 'created' => [], 'deleted' => [], 'story' => ['retitled' => $src]];
+                $target = $arcId;
+            } else {
+                $target = $this->story((int) $src['imprint_id'], $series, $title);
+                $to = Db::one($this->pdo, 'SELECT * FROM arc WHERE id = ?', [$target]);
+                $issues = array_column(Db::all($this->pdo, 'SELECT issue_id FROM episode WHERE arc_id = ?', [$arcId]), 'issue_id');
+                $pages = array_map('intval', array_column(Db::all($this->pdo, 'SELECT ep.page_id FROM episode e
+                    JOIN episode_page ep ON ep.episode_id = e.id WHERE e.arc_id = ?', [$arcId]), 'page_id'));
+                $before = $pages ? $this->snapshot($pages) : [];
+                $numbers = array_column(Db::all($this->pdo, 'SELECT issue_id, number FROM episode WHERE arc_id = ?', [$arcId]), 'number', 'issue_id');
+                $created = $before ? $this->assign($before, $target) : [];
+                $number = $this->pdo->prepare('UPDATE episode SET number = ? WHERE id = ? AND number IS NULL');
+                foreach ($created as $ep) { // a new episode keeps the number it had ("Ep 3")
+                    $issueId = Db::one($this->pdo, 'SELECT issue_id FROM episode WHERE id = ?', [$ep])['issue_id'];
+                    $number->execute([$numbers[$issueId] ?? null, $ep]);
+                }
+                $deleted = $issues ? $this->dropEmptyEpisodes($issues) : [];
+                // the expected span: the other story's, widened to cover this one's
+                if ($src['number_from'] !== null) {
+                    $this->pdo->prepare('UPDATE arc SET number_from = min(coalesce(number_from, ?), ?), number_to = max(coalesce(number_to, ?), ?),
+                        episodes = CASE WHEN number_from IS NULL THEN ? ELSE episodes + coalesce(?, 0) END,
+                        pages = CASE WHEN number_from IS NULL THEN ? ELSE pages + coalesce(?, 0) END,
+                        skip = CASE WHEN number_from IS NULL THEN ? ELSE skip END,
+                        creators = CASE WHEN number_from IS NULL THEN ? ELSE creators END WHERE id = ?')
+                        ->execute([$src['number_from'], $src['number_from'], $src['number_to'], $src['number_to'], $src['episodes'],
+                            $src['episodes'], $src['pages'], $src['pages'], $src['skip'], $src['creators'], $target]);
+                }
+                $repointed = array_column(Db::all($this->pdo, 'SELECT id FROM arc_alias WHERE arc_id = ?', [$arcId]), 'id');
+                $this->pdo->prepare('UPDATE arc_alias SET arc_id = ? WHERE arc_id = ?')->execute([$target, $arcId]);
+                $this->pdo->prepare('INSERT INTO arc_alias (series_id, title, arc_id) VALUES (?, ?, ?)
+                    ON CONFLICT (series_id, title) DO UPDATE SET arc_id = excluded.arc_id')->execute([$src['series_id'], $src['title'], $target]);
+                $this->pdo->prepare('DELETE FROM arc WHERE id = ?')->execute([$arcId]);
+                unset($src['imprint_id']);
+                $payload = ['pages' => $before, 'created' => $created, 'deleted' => $deleted,
+                    'story' => ['merged' => $src, 'into' => $to, 'repointed' => $repointed]];
+            }
+            $this->pdo->prepare('INSERT INTO edit_log (action, payload, account_id) VALUES (?, ?, ?)')
+                ->execute(['story', json_encode($payload), $accountId]);
+            $id = (int) $this->pdo->lastInsertId();
+            $this->pdo->commit();
+            return [$target, $id];
+        } catch (\Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
+        }
+    }
+
+    /** Undo renameStory(): the old story back first, so its episodes and pages have somewhere to go. */
+    private function restoreStory(array $s): void
+    {
+        if (isset($s['retitled'])) {
+            $this->pdo->prepare('UPDATE arc SET title = ?, source = ? WHERE id = ?')
+                ->execute([$s['retitled']['title'], $s['retitled']['source'], $s['retitled']['id']]);
+            $this->pdo->prepare('DELETE FROM arc_alias WHERE series_id = ? AND title = ?')
+                ->execute([$s['retitled']['series_id'], $s['retitled']['title']]);
+            return;
+        }
+        $a = $s['merged'];
+        $this->pdo->prepare('INSERT INTO arc (' . implode(', ', array_keys($a)) . ') VALUES ('
+            . implode(', ', array_fill(0, count($a), '?')) . ')')->execute(array_values($a));
+        $to = $s['into'];
+        $this->pdo->prepare('UPDATE arc SET number_from = ?, number_to = ?, episodes = ?, pages = ?, skip = ?, creators = ? WHERE id = ?')
+            ->execute([$to['number_from'], $to['number_to'], $to['episodes'], $to['pages'], $to['skip'], $to['creators'], $to['id']]);
+        $this->pdo->prepare('DELETE FROM arc_alias WHERE series_id = ? AND title = ?')->execute([$a['series_id'], $a['title']]);
+        if ($s['repointed']) {
+            $this->pdo->exec("UPDATE arc_alias SET arc_id = {$a['id']} WHERE id IN (" . implode(',', array_map('intval', $s['repointed'])) . ')');
+        }
+    }
+
+    /** The story a rename or merge (renameStory) started from, 0 for any other edit. */
+    public function storyOf(int $logId): int
+    {
+        $s = json_decode(Db::one($this->pdo, 'SELECT payload FROM edit_log WHERE id = ?', [$logId])['payload'] ?? '{}', true)['story'] ?? [];
+        return (int) ($s['merged']['id'] ?? $s['retitled']['id'] ?? 0);
     }
 
     /** The story a page is in, 0 if none. */

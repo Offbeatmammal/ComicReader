@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace ComicReader\Scan;
 
 use ComicReader\Config;
+use ComicReader\Db;
 use ComicReader\Images;
 use ComicReader\Contents\Story;
 use ComicReader\Imprint;
@@ -32,6 +33,10 @@ final class Scanner
         ?callable $log = null,
         /** asked only about the flags $judge leaves: a larger (cloud) model as the last line before a person */
         private readonly ?PageJudge $fallback = null,
+        /** @var list<string> series names the site has for this imprint, for reading an issue's own contents page */
+        private readonly array $knownSeries = [],
+        /** what people fixed by hand on the site: story lengths, title-page words, scanner pages */
+        private readonly Learned $learned = new Learned(),
     ) {
         $this->log = $log ?? static fn(string $m) => null;
     }
@@ -46,8 +51,16 @@ final class Scanner
             $o['timeout'] ?? 300, $o['options'] ?? ['temperature' => 0], (is_array($m) ? $m['api_key'] ?? null : null) ?? $o['api_key'] ?? null);
         $judge = $ollama($o['model'] ?? null);
         $prompt = $judge === null ? '' : (string) file_get_contents($config->prompt);
+        try { // the names people use on the site (renames included), to spell a contents page's names the same way
+            $pdo = Db::open($config);
+            $known = array_column(Db::all($pdo, 'SELECT s.name FROM series s JOIN imprint m ON m.id = s.imprint_id
+                WHERE m.code = ?', [$imprint->code]), 'name');
+            $learned = Learned::fromDb($pdo, $imprint);
+        } catch (\PDOException) {
+            [$known, $learned] = [[], new Learned()];
+        }
         return new self($imprint, new Archive($config->bsdtar, $config->pdftoppm),
-            new Tesseract($config->tesseract, $config->ocrLanguage), $judge, $prompt, $log, $ollama($o['fallback'] ?? null));
+            new Tesseract($config->tesseract, $config->ocrLanguage), $judge, $prompt, $log, $ollama($o['fallback'] ?? null), $known, $learned);
     }
 
     /**
@@ -175,13 +188,28 @@ final class Scanner
             $pages = $this->read($number, $file, $path, $dir);
             $stories = $this->imprint->contents?->stories($number);
             $many = $this->imprint->stories === 'many';
+            $listed = [];
+            $headings = [...IssueList::HEADINGS, ...$this->imprint->listHeadings];
+            if ($many && !$stories) { // no contents source knows it: the issue's own contents page, if it has one
+                $listed = IssueList::read($pages, $headings, $this->knownSeries, IssueList::aliases($this->listAliases($number)));
+                $stories = $listed ?: $stories;
+            } elseif ($many) { // both: learn what the page calls each series, for the issues that have only the page
+                $this->listAliases($number, IssueList::learn($pages, $headings, $stories));
+            }
             $expected = $many ? $stories ?? [] : [$stories[0] ?? self::storyFromName($file)];
-            $cut = function (array $reads) use ($pages, $expected, $number, $many, $stories): array {
-                Features::measure($pages, $expected);
-                $segmenter = new Segmenter($pages, $expected, $number, $reads);
+            $titleWords = $this->learned->titleWords($number);
+            $lengths = $this->learned->lengths($expected, $number);
+            $cut = function (array $reads) use ($pages, $expected, $number, $many, $stories, $listed, $titleWords, $lengths): array {
+                Features::measure($pages, $expected, $titleWords);
+                $segmenter = new Segmenter($pages, $expected, $number, $reads, $lengths);
                 $result = $many ? $segmenter->segment() : $segmenter->singleStory();
                 if ($many && $stories === null && $this->imprint->contents !== null) {
                     $result['flags'][] = 'no contents list';
+                }
+                if ($listed) { // read from the page, so worth a look; one tap confirms it on the site
+                    $result['flags'][] = IssueList::FLAG;
+                    $result['notes'][] = 'contents from the issue’s own list: ' . implode(', ', array_map(
+                        fn(Story $s) => $s->series . ($s->title !== '' ? " // {$s->title}" : ''), $listed));
                 }
                 foreach ($pages as $p) {
                     if ($p->unreadable !== null) {
@@ -271,7 +299,35 @@ final class Scanner
             $pages[] = $page;
         }
         self::write($cacheFile, json_encode($cache, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $this->markHalves($number, $pages);
+        foreach ($pages as $p) { // a scan group's credit page people have marked before, whatever this file is called
+            $p->tagImage = $this->learned->isTag($this->thumbPath($number, $p->index));
+        }
         return $pages;
+    }
+
+    /**
+     * A spread scanned again as its two halves, just after it or just before: compared on the thumbnails, a true
+     * half differs from its side of the spread by 0-15 (of 255) at 24x32 grey, any other page by 40 or more.
+     * @param list<Page> $pages
+     */
+    private function markHalves(int $number, array $pages): void
+    {
+        $grey = fn(int $i, ?int $part = null): ?array => Learned::grey($this->thumbPath($number, $i), $part);
+        $near = fn(?array $a, ?array $b): bool => $a !== null && $b !== null && Learned::diff($a, $b) < 16;
+        foreach ($pages as $i => $p) {
+            if (!$p->spread || $p->halfOf !== null) {
+                continue;
+            }
+            foreach ([[$i + 1, $i + 2], [$i - 2, $i - 1]] as [$a, $b]) {
+                if (isset($pages[$a], $pages[$b]) && !$pages[$a]->spread && !$pages[$b]->spread
+                    && $pages[$a]->halfOf === null && $pages[$b]->halfOf === null
+                    && $near($grey($i, 0), $grey($a)) && $near($grey($i, 1), $grey($b))) {
+                    $pages[$a]->halfOf = $pages[$b]->halfOf = $i;
+                    break;
+                }
+            }
+        }
     }
 
     /** @param list<Story> $expected */
@@ -289,7 +345,8 @@ final class Scanner
             'episode' => $group['episode'] ?? null,
             'group' => $p->kind === 'story' ? $p->group : null,
             'source' => $named && ($group['guess'] ?? false) ? 'guess' : 'auto',
-        ];
+        ] + ($p->halfOf !== null ? ['half_of' => $p->halfOf] : []) // the site hides it from reading
+          + ($p->tagImage ? ['markers' => ['scanner image']] : []); // and this, as a page like one people marked
     }
 
     private function thumb(string $image, string $out): void
@@ -309,6 +366,29 @@ final class Scanner
     private function thumbPath(int $number, int $index): string
     {
         return $this->imprint->thumbPath($number, sprintf('%03d.jpg', $index));
+    }
+
+    /**
+     * The contents-page pairings learned from the other issues ({index}/list_aliases.json, per issue so a rescan
+     * replaces its own); with $pairs, this issue's are stored first.
+     * @param list<array{0: string, 1: string}>|null $pairs
+     * @return array<string, list<array{0: string, 1: string}>>
+     */
+    private function listAliases(int $number, ?array $pairs = null): array
+    {
+        $file = $this->imprint->index . '/list_aliases.json';
+        $all = json_decode((string) @file_get_contents($file), true) ?: [];
+        if ($pairs !== null && ($all[$number] ?? []) !== $pairs) {
+            if ($pairs) {
+                $all[$number] = $pairs;
+            } else {
+                unset($all[$number]);
+            }
+            ksort($all);
+            self::write($file, json_encode($all, JSON_UNESCAPED_UNICODE));
+        }
+        unset($all[$number]);
+        return $all;
     }
 
     private function path(string $folder, int $number, string $extension): string

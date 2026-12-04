@@ -50,6 +50,13 @@ if (!$check): // the reader's view: what is in this issue, and ways into the rea
 
 $expected = json_decode((string) $issue['contents'], true) ?? [];
 $flags = json_decode($issue['flags'], true) ?? [];
+// "Tick" beside a flag or a story ticks the pages it is about and scrolls to them (edit.js); without JS it jumps there
+$arcPages = [];
+foreach ($pages as $p) {
+    if ($p['arc_id'] !== null && !$p['hidden']) $arcPages[$p['arc_id']][] = (int) $p['pos'];
+}
+$tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tick-pages" href="#page-' . ($pos[0] + 1)
+    . '" data-select="' . implode(' ', array_map(fn(int $n) => $n + 1, $pos)) . '" aria-label="' . h("Tick $what") . '">Tick</a>';
 ?>
 <h1>Check pages: <?= h($issue['imprint_name']) ?> <?= h($name) ?></h1>
 <p class="actions">
@@ -58,13 +65,14 @@ $flags = json_decode($issue['flags'], true) ?? [];
   <?php if ($prev): ?><a href="/issue/<?= $prev ?>?check=1">‹ Previous</a><?php endif ?>
   <?php if ($next): ?><a href="/issue/<?= $next ?>?check=1">Next ›</a><?php endif ?>
 </p>
+<div id="sheet-head"><?php /* edit.js swaps this and #sheet-pages in after an edit, instead of reloading */ ?>
 <p><code><?= h($issue['file']) ?></code> <span class="badge"><?= h(ComicReader\Review::statusLabel($issue['status'])) ?></span></p>
 
 <?php if ($review): $rq = ['f' => $review['group'], 'sort' => $review['sort']]; ?>
   <section class="review-panel" aria-labelledby="review-h">
     <h2 id="review-h">Review</h2>
     <table>
-      <thead><tr><th>Story</th><th>Expected</th><th>Assigned</th><th></th></tr></thead>
+      <thead><tr><th>Story</th><th>Expected</th><th>Assigned</th><th><span class="visually-hidden">Right?</span></th><th><span class="visually-hidden">Pages</span></th></tr></thead>
       <tbody>
         <?php foreach ($review['compare'] as $c): ?>
           <tr class="<?= $c['ok'] ? 'ok' : 'off' ?>">
@@ -72,27 +80,28 @@ $flags = json_decode($issue['flags'], true) ?? [];
             <td><?= $c['expected'] !== null ? '~' . h($c['expected']) . 'p' : (($c['listed'] ?? false) ? 'listed, no page count' : 'not listed') ?></td>
             <td><?= $c['actual'] ?>p</td>
             <td><?= $c['ok'] ? '✓' : '✗' ?></td>
+            <td><?= $c['arc_id'] ? $tick($arcPages[$c['arc_id']] ?? [], "the pages of {$c['story']}") : '' ?></td>
           </tr>
         <?php endforeach ?>
       </tbody>
     </table>
     <p class="hint">A spread counts as two pages. Fix pages with the tick boxes below, then verify.</p>
     <div class="review-actions">
-      <form method="post" action="/review/verify">
+      <form method="post" action="/review/verify" id="verify-form">
         <?= ComicReader\View::csrfField() ?>
         <input type="hidden" name="issue_ids[]" value="<?= $issue['id'] ?>">
         <input type="hidden" name="f" value="<?= h($review['group']) ?>"><input type="hidden" name="sort" value="<?= h($review['sort']) ?>">
         <?php if ($review['queued']): ?>
           <input type="hidden" name="next" value="1">
-          <button type="submit">Mark verified &amp; next</button>
+          <button type="submit" class="button primary">Mark verified &amp; next</button>
         <?php else: ?>
           <input type="hidden" name="return" value="/issue/<?= $issue['id'] ?>?check=1">
           <button type="submit">Mark verified</button>
         <?php endif ?>
       </form>
       <?php if ($review['queued'] && $review['next']): ?><a class="button" href="/issue/<?= $review['next'] ?>?<?= h(http_build_query(['review' => 1] + $rq)) ?>">Skip</a><?php endif ?>
-      <a href="/review?<?= h(http_build_query($rq)) ?>"><?= $review['queued'] ? 'Back to the queue' : 'Review queue' ?></a>
-      <form method="post" action="/review/reset">
+      <a class="button" href="<?= h($review['list']) ?>"><?= $review['queued'] ? 'Back to the queue' : 'Review queue' ?></a>
+      <form method="post" action="/review/reset" class="reset">
         <?= ComicReader\View::csrfField() ?>
         <input type="hidden" name="issue_id" value="<?= $issue['id'] ?>">
         <input type="hidden" name="return" value="<?= h($_SERVER['REQUEST_URI'] ?? '/') ?>">
@@ -135,7 +144,8 @@ $flags = json_decode($issue['flags'], true) ?? [];
     <ul class="flag-list">
       <?php foreach ($flags as $k => $f): ?>
         <li<?= $done[$k] ? ' class="checked"' : '' ?>><span aria-hidden="true"><?= $done[$k] ? '✓' : '•' ?></span>
-          <?= h(ComicReader\Review::describe($f, $names)) ?><?= $done[$k] ? '<span class="visually-hidden"> (checked)</span>' : '' ?></li>
+          <?= h($said = ComicReader\Review::describe($f, $names)) ?><?= $done[$k] ? '<span class="visually-hidden"> (checked)</span>' : '' ?>
+          <?= $tick(ComicReader\Review::flagPages($f, $pages), "the pages of: $said") ?></li>
       <?php endforeach ?>
     </ul>
     <?php if ($left && $issue['status'] !== 'verified'): ?><p class="hint">A flag is ticked once its pages have been set by hand. Verify the issue when the rest look right.</p><?php endif ?>
@@ -161,6 +171,7 @@ $flags = json_decode($issue['flags'], true) ?? [];
     <?php endif ?>
   </details>
 <?php endif ?>
+</div>
 
 <section>
   <h2>Pages</h2>
@@ -172,30 +183,39 @@ $flags = json_decode($issue['flags'], true) ?? [];
       <?= ComicReader\View::csrfField() ?>
       <input type="hidden" name="return" value="<?= h($_SERVER['REQUEST_URI'] ?? '/') ?>">
   <?php endif ?>
+  <div id="sheet-pages">
   <?php if ($key): ?>
     <ul class="legend"><?php foreach ($key as $ep => $story): ?><li><span class="swatch ep-<?= $colours[$ep] ?>" aria-hidden="true"></span><?= h($story) ?></li><?php endforeach ?></ul>
   <?php endif ?>
   <?php $kindLabels = ComicReader\PageKind::labels(); ?>
-  <ol class="sheet">
+  <ol class="sheet" data-zoom>
     <?php foreach ($pages as $p):
         $c = $p['episode_id'] === null ? null : ($colours[$p['episode_id']] ?? null);
-        $tag = $p['series_name'] ?? ($kindLabels[$p['kind']] ?? $p['kind']);
+        $unplaced = $p['series_name'] === null && $p['kind'] === 'story' && !$p['hidden']; // story, but in no story: to fix
+        $tag = $p['series_name'] ?? ($unplaced ? 'no story' : ($kindLabels[$p['kind']] ?? $p['kind']));
+        // the whole story name ("The Out: Book Two · Ep 3"): a tooltip here, the label in the touch viewer (magnify.js)
+        $story = $p['series_name'] === null ? null : ComicReader\Library::storyName($p['series_name'], $p['arc_title'])
+            . ($p['ep_no'] !== null ? ' · Ep ' . $p['ep_no'] : '');
     ?>
-      <li id="page-<?= $p['pos'] + 1 ?>" class="<?= $c === null ? 'kind-other' : 'ep-' . $c ?><?= $p['missing'] ? ' gone' : '' ?><?= $p['hidden'] ? ' hidden-page' : '' ?>">
+      <li<?= $story !== null ? ' data-story="' . h(($p['pos'] + 1) . " · $story") . '"' : '' ?> id="page-<?= $p['pos'] + 1 ?>" class="<?= $c === null ? 'kind-other' : 'ep-' . $c ?><?= $unplaced ? ' unplaced' : '' ?><?= $p['missing'] ? ' gone' : '' ?><?= $p['hidden'] ? ' hidden-page' : '' ?>">
         <a href="<?= $p['hidden'] || $p['missing'] ? '/img/page/' . $p['id'] : "/read/issue/{$issue['id']}/?at={$p['id']}" ?>"><?= thumb($p, 'Page ' . ($p['pos'] + 1) . ": $tag") ?></a>
         <?php if ($canEdit): ?>
-          <label class="check"><input type="checkbox" class="pick" name="page_ids[]" value="<?= $p['id'] ?>">
+          <label class="check"<?= $story !== null ? ' title="' . h($story) . '"' : '' ?>><input type="checkbox" class="pick" name="page_ids[]" value="<?= $p['id'] ?>">
             <?= $p['pos'] + 1 ?> · <?= h($tag) ?><?= $p['source'] === 'manual' ? ' ✎' : '' ?></label>
           <?php if ($p['hidden']): ?><span class="badge">hidden</span><?php endif ?>
         <?php else: ?>
-          <span><?= $p['pos'] + 1 ?> · <?= h($tag) ?></span>
+          <span<?= $story !== null ? ' title="' . h($story) . '"' : '' ?>><?= $p['pos'] + 1 ?> · <?= h($tag) ?></span>
         <?php endif ?>
       </li>
     <?php endforeach ?>
   </ol>
+  </div>
   <?php if ($canEdit): ?>
       <div class="bulk-bar">
         <span id="picked" aria-live="polite">None selected</span>
+        <?php if ($review): // the sheet is long: verify from here once the pages are right, without scrolling back up ?>
+          <button type="submit" form="verify-form" class="bar-verify"><?= $review['queued'] ? 'Mark verified &amp; next' : 'Mark verified' ?></button>
+        <?php endif ?>
         <label>Change them:
           <select name="action" class="bulk-action">
             <option value="assign" data-arm="Move the ticked pages to the chosen story (you can undo)">Move to a story</option>
@@ -205,7 +225,7 @@ $flags = json_decode($issue['flags'], true) ?? [];
             <?php endif ?>
             <optgroup label="Not part of a story">
               <?php foreach (ComicReader\PageKind::labels() as $k => $label): ?>
-                <option value="kind:<?= $k ?>" data-arm="Take the ticked pages out of their stories (you can undo)"><?= h($label) ?></option>
+                <option value="kind:<?= $k ?>" data-arm="Take the ticked pages out of their stories<?= $k === 'scanner' ? ' and hide them from reading' : '' ?> (you can undo)"><?= h($label) ?></option>
               <?php endforeach ?>
             </optgroup>
           </select>

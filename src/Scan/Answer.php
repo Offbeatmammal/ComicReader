@@ -28,8 +28,15 @@ final readonly class Answer
             default => in_array($kind, self::KINDS, true) ? $kind : 'story',
         };
         $text = static fn(mixed $v): string => is_scalar($v) ? trim((string) $v) : '';
+        $series = $text($a['series'] ?? '');
+        // a title as people write it: no trailing episode number or colon ("Hater: 01", "Mad Dogs 05", "Book Two:"),
+        // and not the series name again
+        $title = trim((string) preg_replace('/\s*:\s*\d{1,2}$|\s+0\d$|\s*[-–:]?\s+[Pp]art\s+\d{1,2}$|\s*:$/u', '', $text($a['title'] ?? '')));
+        if (mb_strtolower($title) === mb_strtolower($series)) {
+            $title = '';
+        }
         return new self($kind, filter_var($a['starts_story'] ?? false, FILTER_VALIDATE_BOOLEAN),
-            $text($a['series'] ?? ''), $text($a['title'] ?? ''), $text($a['part'] ?? ''));
+            $series, $title, $text($a['part'] ?? ''));
     }
 
     public function toArray(): array

@@ -26,6 +26,7 @@ final class Importer
     private array $seriesIds = [];
     /** @var array<string, int> */
     private array $arcIds = [];
+    private array $aliases = []; // "series|title" -> the story it was renamed or merged into, 0 for none
     /** @var array<string, PDOStatement> */
     private array $st = [];
 
@@ -38,6 +39,7 @@ final class Importer
     public function run(Config $config, ?callable $log = null): array
     {
         $log ??= static fn(string $m) => null;
+        [$this->arcIds, $this->aliases] = [[], []]; // stories renamed or merged since the last run
         $result = ['imported' => 0, 'skipped' => 0, 'errors' => []];
         foreach ($config->imprints as $imprint) {
             $imprintId = $this->upsertImprint($imprint);
@@ -65,28 +67,29 @@ final class Importer
     }
 
     /**
-     * Drop "other episodes" stories left with no pages (a better scan stopped guessing them), then series left with
-     * no stories. Stories from the contents lists stay even when empty: they show what's missing. A story an edit's
-     * undo could bring back is kept.
+     * Drop stories left with no pages that no contents list names: "other episodes", and titles a scan read and a
+     * later scan reads better ("Hater: 01" is now "Hater"), then series left with no stories. Stories from the
+     * contents lists stay even when empty: they show what's missing. A story an edit's undo could bring back is kept.
      * @return int stories and series removed
      */
     private function pruneEmpty(): int
     {
-        $arcs = $this->pdo->prepare("DELETE FROM arc WHERE title = ? AND number_from IS NULL
+        $arcs = $this->pdo->exec("DELETE FROM arc WHERE number_from IS NULL
                 AND NOT EXISTS (SELECT 1 FROM episode e WHERE e.arc_id = arc.id)
                 AND NOT EXISTS (SELECT 1 FROM edit_log l WHERE l.payload LIKE '%\"arc_id\":' || arc.id || '%')");
-        $arcs->execute([self::UNTITLED]);
         $series = $this->pdo->exec('DELETE FROM series WHERE group_id IS NULL
-                AND NOT EXISTS (SELECT 1 FROM arc WHERE arc.series_id = series.id)');
+                AND NOT EXISTS (SELECT 1 FROM arc WHERE arc.series_id = series.id)
+                AND NOT EXISTS (SELECT 1 FROM arc_alias l WHERE l.series_id = series.id)');
         // a reading place in a story that's gone would be a dead "Continue reading" card
         $this->pdo->exec("DELETE FROM bookmark WHERE base LIKE '/read/arc/%'
                 AND CAST(substr(base, 11) AS INTEGER) NOT IN (SELECT id FROM arc)");
-        return $arcs->rowCount() + (int) $series;
+        return (int) $arcs + (int) $series;
     }
 
     /** Re-read one issue from the index (after resetToAutomatic()). @return bool false when its index file is gone */
     public function reimport(Imprint $imprint, int $imprintId, int $number): bool
     {
+        [$this->arcIds, $this->aliases] = [[], []];
         $path = $this->indexFiles($imprint)[$number] ?? null;
         return $path !== null && $this->importIssue($imprintId, $path);
     }
@@ -158,23 +161,29 @@ final class Importer
         foreach (Db::all($this->pdo, 'SELECT id, entry, source FROM page WHERE issue_id = ?', [$issueId]) as $r) {
             $existing[$r['entry']] = ['id' => (int) $r['id'], 'manual' => $r['source'] === 'manual'];
         }
+        // A spread scanned again as its two halves (index "half_of"): the halves are hidden from reading, manual or not,
+        // since hiding is about the page, not its story. shortcut: "Show again" on a half lasts until the issue re-imports.
         $update = $this->stmt('page_upd', 'UPDATE page SET pos = ?, w = ?, h = ?, spread = ?, thumb = ?, missing = 0,
+                hidden = MAX(hidden, ?),
                 kind = CASE WHEN source = \'manual\' THEN kind ELSE ? END,
                 source = CASE WHEN source = \'manual\' THEN source ELSE ? END
             WHERE id = ?');
-        $insert = $this->stmt('page_ins', 'INSERT INTO page(issue_id, entry, pos, w, h, spread, kind, thumb, source)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+        $insert = $this->stmt('page_ins', 'INSERT INTO page(issue_id, entry, pos, w, h, spread, hidden, kind, thumb, source)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
 
         $ids = [];
         foreach ($pages as $p) {
             $kind = PageKind::fromIndex($p['kind'] ?? null)->value;
             $source = ($p['source'] ?? 'auto') === 'guess' ? 'guess' : 'auto';
             $common = [(int) $p['i'], $p['w'] ?? null, $p['h'] ?? null, (int) !empty($p['spread']), $p['thumb'] ?? null];
+            // hidden too: a scanner page someone confirmed, or one that looks just like one they did (index marker)
+            $half = (int) (isset($p['half_of']) || ($p['kind'] ?? null) === 'scanner'
+                && (($p['source'] ?? null) === 'manual' || in_array('scanner image', $p['markers'] ?? [], true)));
             if (isset($existing[$p['name']])) {
-                $update->execute([...$common, $kind, $source, $existing[$p['name']]['id']]);
+                $update->execute([...$common, $half, $kind, $source, $existing[$p['name']]['id']]);
                 $ids[$p['name']] = $existing[$p['name']];
             } else {
-                $insert->execute([$issueId, $p['name'], ...array_slice($common, 0, 4), $kind, $p['thumb'] ?? null, $source]);
+                $insert->execute([$issueId, $p['name'], ...array_slice($common, 0, 4), $half, $kind, $p['thumb'] ?? null, $source]);
                 $ids[$p['name']] = ['id' => (int) $this->pdo->lastInsertId(), 'manual' => false];
             }
         }
@@ -225,6 +234,7 @@ final class Importer
 
     private function seriesId(int $imprintId, ?string $code, string $name): int
     {
+        $name = Contents\Story::repair($name); // garbled on the way in (Latin-1 or Windows-1252)
         $code = self::seriesCode($code, $name);
         $key = "$imprintId|$code";
         if (!isset($this->seriesIds[$key])) {
@@ -243,7 +253,14 @@ final class Importer
     /** @param array<string, mixed>|null $story contents list entry; null when only a page names the arc */
     private function arcId(int $seriesId, string $title, ?array $story): int
     {
+        $title = Contents\Story::repair($title);
         $key = "$seriesId|$title";
+        // a story renamed or merged on the site: the old name leads to the story it became (Editor::renameStory)
+        $alias = $this->aliases[$key] ??= (int) (Db::one($this->pdo, 'SELECT arc_id FROM arc_alias WHERE series_id = ? AND title = ?',
+            [$seriesId, $title])['arc_id'] ?? 0);
+        if ($alias) {
+            return $alias;
+        }
         if (!isset($this->arcIds[$key]) || $story !== null) {
             $this->stmt('arc', 'INSERT INTO arc(series_id, title, number_from, number_to, episodes, pages, skip, creators)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)

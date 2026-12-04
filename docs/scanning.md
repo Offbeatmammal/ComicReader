@@ -52,6 +52,10 @@ Every page is read by Tesseract and measured (`src/Scan/Features.php`):
   lettering is mostly capitals, prose is not), pages with almost no text, and odd small images that are a scanner's
   tag page.
 - **File names:** a story name in a page's file name counts strongly for that story.
+- **Repeated spreads:** a two-page spread also scanned as its two halves, just before or after it. The halves go
+  with the spread's story, don't count towards its length, and are hidden from reading.
+
+An issue reads from the first page marked as the cover, even when the archive has it last.
 
 For an anthology (`'stories' => 'many'`), `src/Scan/Segmenter.php` then tries every way of cutting the issue into
 runs of pages and keeps the one that best fits the evidence and, when there is one, the contents list: its stories,

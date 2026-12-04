@@ -36,6 +36,8 @@ return [
         //   'scan'         => false,       left out of a plain "bin/scan.php" run
         //   'contents'     => new CsvFile(__DIR__ . '/contents/title.csv'),
         //   'gcd_series'   => 162,         contents from the Grand Comics Database series with this id (see 'gcd')
+        //   'list_headings' => ['THIS WEEK'], headings of the issues' own contents page, besides IN THIS ISSUE and
+        //                                    CONTENTS (read when no contents source knows an issue; docs/plugins.md)
     ],
 
     // Your Grand Comics Database account (register at www.comics.org), for imprints with 'gcd_series'. Without one
@@ -58,8 +60,8 @@ return [
         'model'   => 'qwen2.5vl:7b',
         // Optional: a second model asked only about what 'model' couldn't settle. Cloud models are paid by use, so
         // this keeps them to the hardest pages. A name on the same Ollama, or a model somewhere else:
-        // 'fallback' => 'glm-5.3-flash:cloud',
-        // 'fallback' => ['model' => 'glm-5.3-flash', 'url' => 'https://ollama.com', 'api_key' => '...'],
+        // 'fallback' => 'gemma4:cloud',
+        // 'fallback' => ['model' => 'gemma4', 'url' => 'https://ollama.com', 'api_key' => '...'],
         'timeout' => 300,
     ],
     // The question asked about each page. Copy prompts/page.txt, edit it, and point this at your copy.

@@ -22,6 +22,21 @@
   <?php if ($read): ?><p class="muted">You’ve read this story.</p><?php endif ?>
 <?php endif ?>
 
+<?php if ($canEdit): ?>
+  <details class="rename-story">
+    <summary>Rename or merge</summary>
+    <form method="post" action="/edit/story" class="story-form" data-page="<?= h((string) ($firstPage ?? '')) ?>">
+      <?= ComicReader\View::csrfField() ?>
+      <input type="hidden" name="arc_id" value="<?= $arc['id'] ?>">
+      <label>Series <input name="new_series" value="<?= h($arc['series_name']) ?>" autocomplete="off" required></label>
+      <label>Story title <input name="new_title" value="<?= h($arc['title'] === ComicReader\Importer::UNTITLED ? '' : $arc['title']) ?>" autocomplete="off"></label>
+      <p class="hint">Give it another story’s name to merge the two: its pages, and anything later listed under this name, go there.</p>
+      <button type="submit" data-arm="Rename this story, or merge it into the story with that name (you can undo)">Rename or merge</button>
+    </form>
+  </details>
+  <script src="/edit.js?v=<?= filemtime(dirname(__DIR__) . '/public/edit.js') ?>" defer></script>
+<?php endif ?>
+
 <?php foreach ($episodes as $e): ?>
   <section class="episode">
     <?php $first = $e['pages'][0]; ?>

@@ -24,16 +24,17 @@ final class Features
     private const array NAME_STOP = ['page', 'pages', 'front', 'back', 'cover', 'inside', 'scan', 'digital', 'jpg', 'jpeg',
         'png', 'the', 'issue', 'img', 'image', 'vol'];
     /** Words in story names too common to count as evidence. */
-    private const array STORY_STOP = ['the', 'and', 'of', 'a', 'in', 'on', 'to', 'for', 'book', 'part', 'chapter',
+    public const array STORY_STOP = ['the', 'and', 'of', 'a', 'in', 'on', 'to', 'for', 'book', 'part', 'chapter',
         'episode', 'with', 'from'];
 
     /**
      * @param list<Page> $pages
      * @param list<Story> $stories expected stories, in print order
+     * @param array<string, list<string>> $titleWords series code => words its checked title pages show (Learned)
      */
-    public static function measure(array $pages, array $stories): void
+    public static function measure(array $pages, array $stories, array $titleWords = []): void
     {
-        $tokens = array_map(self::storyTokens(...), $stories);
+        $tokens = array_map(fn(Story $s) => self::storyTokens($s) + array_fill_keys($titleWords[$s->seriesCode()] ?? [], 3), $stories);
         $creators = [];
         foreach ($stories as $s) {
             foreach ($s->creators as $c) {

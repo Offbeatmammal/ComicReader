@@ -114,9 +114,23 @@ button:hover, .button:hover { border-color: var(--link); }
 /* Editing */
 .flash { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin: .5rem 0; }
 .flash form { margin: 0; }
+.flash.floating { position: fixed; z-index: 40; top: max(.75rem, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  margin: 0; max-width: calc(100vw - 1.5rem); box-shadow: 0 6px 24px rgb(0 0 0 / .3); } /* edit.js: back where you were */
 .sheet li.hidden-page img { opacity: .35; }
 .sheet .check { font-size: .8rem; gap: .3rem; }
-.sheet .check input { width: 24px; height: 24px; margin: 0; }
+.sheet .check input { width: 24px; height: 24px; margin: 0; flex: none; }
+@media (pointer: coarse) { .sheet .check { min-height: 44px; } } /* the whole label ticks: a finger-sized row under each page */
+/* A ticked page is marked as a whole, not just by its small box, so a selection reads at a glance down the sheet */
+.sheet li:has(.pick:checked) { outline: 3px solid var(--link); outline-offset: 3px; border-radius: 2px; }
+.sheet li:has(.pick:checked) .check { color: var(--link); font-weight: 600; }
+/* A story page put in no story: the thing to fix, so it looks unfinished */
+.sheet li.unplaced { border-top: 6px dashed var(--warn); }
+.sheet li.unplaced .check, .sheet li.unplaced > span { color: var(--warn); font-weight: 600; }
+/* "Tick" beside a flag or a story on Check pages (edit.js ticks those pages) */
+.tick-pages { display: inline-block; margin-left: .4rem; padding: .05rem .6rem; border: 1px solid var(--line); border-radius: 999px;
+  font-size: .85rem; text-decoration: none; white-space: nowrap; background: var(--card); }
+.tick-pages:hover { border-color: var(--link); }
+@media (pointer: coarse) { .tick-pages { display: inline-flex; align-items: center; min-height: 44px; padding-inline: .9rem; } }
 .bulk-bar { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center;
   padding: .75rem 16px; margin: 1rem -16px 0; background: var(--card); border-top: 1px solid var(--line); }
 .bulk-bar button, .bulk-bar select, .bulk-bar input { min-height: 44px; }
@@ -124,14 +138,42 @@ button:hover, .button:hover { border-color: var(--link); }
 .bulk-bar label, .edit-panel label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .3rem; max-width: 100%; }
 .bulk-bar select, .edit-panel select, .bulk-bar input, .edit-panel input { max-width: 100%; min-width: 0; }
 /* edit.js: until a page is ticked, the bar is one line saying so (without JavaScript every control stays) */
-.bulk-bar.idle > :not(#picked) { display: none; }
+.bulk-bar.idle > :not(#picked):not(.bar-verify) { display: none; }
+.bulk-bar:not(.idle) .bar-verify { display: none; } /* while pages are ticked the bar is for changing them */
+.bulk-bar .bar-verify { margin-left: auto; }
 .bulk-toggle { display: none; }
 @media (max-width: 40rem) {
   .bulk-bar:not(.idle) .bulk-toggle { display: inline-block; }
   .bulk-bar:not(.idle):not(.open) > :not(#picked):not(.bulk-toggle) { display: none; }
 }
 .bulk-bar .move-to { display: flex; flex-wrap: wrap; gap: .5rem; flex: 1 1 100%; min-width: 0; } /* long story names wrap, never widen the page */
+/* The story row sits above the row with the action list and Apply: the bar is pinned to the bottom, so showing or
+   hiding the story row (changing the action) grows the bar upwards and never moves Apply */
+.bulk-bar .move-to { order: -1; }
 .bulk-bar .move-to label { min-width: 0; }
+/* The classifying controls: one look for lists, search and fields, matching the buttons; labels quiet beside them */
+.bulk-bar label { color: var(--muted); font-size: .9rem; }
+.bulk-bar select, .bulk-bar input:not([type="checkbox"]) { padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); color: var(--fg); font: inherit; font-size: 1rem; }
+.bulk-bar select:focus-visible, .bulk-bar input:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+.bulk-bar .story-search { flex: 1 1 12rem; }
+.bulk-bar .new-story { display: contents; }
+.bulk-bar .new-story summary { display: inline-flex; align-items: center; min-height: 44px; padding: 0 .8rem; border: 1px dashed var(--line);
+  border-radius: 6px; color: var(--link); cursor: pointer; list-style: none; }
+.bulk-bar .new-story summary::-webkit-details-marker { display: none; }
+.bulk-bar .new-story summary::before { content: "+\00a0"; }
+.bulk-bar .new-story[open] summary { border-style: solid; border-color: var(--link); }
+.bulk-bar .bulk-apply { border-color: var(--link); color: var(--link); font-weight: 600; padding-inline: 1.2rem; }
+.bulk-bar .bulk-apply.armed { color: var(--bg); }
+/* An editor's "Rename or merge" on a story page: closed, a quiet link; open, the fields in one row */
+.rename-story { margin: .5rem 0 1rem; }
+.rename-story summary { display: inline-flex; align-items: center; min-height: 44px; color: var(--link); cursor: pointer; }
+.rename-story form { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+.rename-story label { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .9rem; }
+.rename-story input { padding: .4rem .6rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg);
+  font: inherit; font-size: 1rem; }
+.rename-story input[name="new_title"] { min-width: min(20rem, 100%); }
+.rename-story .hint { flex-basis: 100%; margin: 0; }
 .edit-panel { margin-top: .5rem; border-top: 1px solid #444; padding-top: .5rem; }
 .edit-panel summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
 .edit-panel p a { display: inline-flex; align-items: center; min-height: 44px; }
@@ -183,11 +225,12 @@ a.queue-ok { display: inline-flex; align-items: center; align-self: start; }
 .flags .flag-missing, .flags .flag-unknown, .flags .flag-count, .flags .flag-unreadable { border-color: var(--bad); color: var(--bad); }
 .bulk-verify { margin: .5rem 0 1rem; }
 .review-panel { border: 1px solid var(--line); border-radius: 8px; padding: .5rem 1rem 1rem; background: var(--card); margin-bottom: 1rem; }
-.review-panel tr.off td:last-child { color: var(--bad); font-weight: 700; }
-.review-panel tr.ok td:last-child { color: var(--ok); font-weight: 700; }
+.review-panel tr.off td:nth-child(4) { color: var(--bad); font-weight: 700; }
+.review-panel tr.ok td:nth-child(4) { color: var(--ok); font-weight: 700; }
 .review-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: .75rem; }
 .review-actions form { margin: 0; }
-.review-actions button, .review-actions .button { min-height: 44px; }
+.review-actions button, .review-actions .button { min-height: 44px; display: inline-flex; align-items: center; margin: 0; }
+.review-actions .reset { margin-left: auto; } /* the one you can't undo, apart from the rest */
 @media (max-width: 40rem) { .queue > li { grid-template-columns: 48px 1fr; } .queue-ok { grid-column: 1 / -1; } }
 
 /* Accounts and sign-in */
@@ -238,7 +281,7 @@ button:disabled:hover { border-color: var(--line); } /* no hover change: it can'
 .strip img, .sheet img { display: block; height: auto; max-width: none; background: var(--line); }
 
 .sheet { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; }
-.sheet li { border-top: 6px solid var(--other); font-size: .8rem; }
+.sheet li { border-top: 6px solid var(--other); font-size: .8rem; width: min-content; } /* as wide as its page: long story names wrap */
 .sheet li.gone { opacity: .4; }
 .sheet span { display: block; max-width: 120px; }
 .ep-0 { border-color: var(--ep0) !important; } .ep-1 { border-color: var(--ep1) !important; }
@@ -345,3 +388,16 @@ p.muted { color: var(--muted); }
 .reader .reader-end .button { background: #262626; color: #eee; border: 1px solid #555; text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; }
 .reader .reader-end .button.primary { background: #9cc4ff; color: #000; border-color: #9cc4ff; font-weight: 600; }
 .reader-bar a.at-end { visibility: hidden; } /* kept for edge taps and the arrow key; the end box shows the choice */
+/* magnify.js on touch: a Check pages thumbnail opened large; tap to zoom, drag to pan */
+.zoom { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
+  background: #000; color: #fff; display: none; flex-direction: column; }
+.zoom[open] { display: flex; }
+.zoom::backdrop { background: #000; }
+.zoom-bar { display: flex; align-items: center; gap: .5rem; padding: max(.5rem, env(safe-area-inset-top)) .5rem .5rem; }
+.zoom-bar button, .zoom-bar a { min-width: 44px; min-height: 44px; background: none; border: 1px solid #555; border-radius: 6px;
+  color: #fff; font: inherit; display: inline-flex; align-items: center; justify-content: center; padding: 0 .6rem; text-decoration: none; }
+.zoom-bar [aria-pressed="true"] { background: #2563eb; border-color: #2563eb; }
+.zoom-label { flex: 1; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zoom-view { flex: 1; min-height: 0; overflow: auto; touch-action: pan-x pan-y; }
+.zoom-view img { display: block; width: 100%; height: 100%; max-width: none; object-fit: contain; cursor: zoom-in; }
+.zoom-view.zoomed img { width: 250%; height: auto; cursor: zoom-out; }

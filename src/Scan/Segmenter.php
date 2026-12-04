@@ -45,6 +45,8 @@ final class Segmenter
         private readonly array $stories,
         private readonly int $number,
         private readonly array $reads = [],
+        /** @var array<int, int> story index => its last checked episode's length, for a story with no page count */
+        private readonly array $lengths = [],
     ) {}
 
     /**
@@ -61,7 +63,7 @@ final class Segmenter
         $live = false;
         foreach ($this->pages as $p) {
             $p->kind = match (true) {
-                $p->small || $p->scannerName => 'scanner',
+                $p->small || $p->scannerName || $p->tagImage => 'scanner',
                 !$live => 'cover',
                 $caps && $p->nonStory >= self::SINGLE_RUN_PROSE && $p->unreadable === null => 'nonstory',
                 default => 'story',
@@ -81,7 +83,8 @@ final class Segmenter
     public function segment(): array
     {
         foreach ($this->pages as $p) {
-            $p->kind = $p->small || $p->scannerName ? 'scanner' : null;
+            // a repeated half is not a page of its own: its spread holds those pages, and it rides with it below
+            $p->kind = $p->small || $p->scannerName || $p->tagImage ? 'scanner' : ($p->halfOf !== null ? 'half' : null);
             $p->story = $p->group = null;
         }
         $first = array_find($this->pages, fn(Page $p) => $p->kind === null);
@@ -94,7 +97,14 @@ final class Segmenter
 
         $groups = $this->search();
         $taken = $this->repair($groups);
-        return $this->label($groups, $taken);
+        $result = $this->label($groups, $taken);
+        foreach ($this->pages as $p) {
+            if ($p->halfOf !== null) {
+                $spread = $this->pages[$p->halfOf];
+                [$p->kind, $p->story, $p->group] = [$spread->kind, $spread->story, $spread->group];
+            }
+        }
+        return $result;
     }
 
     /** Episode number and expected page count of a story in this issue. */
@@ -108,6 +118,10 @@ final class Segmenter
         }
         if ($s->pages !== null) {
             return ['episode' => $episode, 'pages' => (float) $s->pages, 'estimated' => false];
+        }
+        $k = array_search($s, $this->stories, true);
+        if ($k !== false && isset($this->lengths[$k])) { // as long as its last checked episode: still an estimate
+            return ['episode' => $episode, 'pages' => (float) $this->lengths[$k], 'estimated' => true];
         }
         $known = array_filter(array_map(fn(Story $o) => $o->pages, $this->stories));
         sort($known);
@@ -306,7 +320,7 @@ final class Segmenter
         $position = array_flip($order);
         $used = array_fill_keys(array_merge(...array_column($groups, 'pages') ?: [[]]), true);
         $comic = fn(Page $p) => !$p->editorialBody && !$p->promo && $p->lowerCase < 0.3 && $p->wordCount < 200
-            && !$p->small && !$p->scannerName && !in_array(true, $p->hintMatch, true);
+            && !$p->small && !$p->scannerName && !$p->tagImage && !in_array(true, $p->hintMatch, true);
         $taken = [];
         foreach ($groups as $gi => &$g) {
             if ($g['story'] === null || $this->expected[$g['story']]['estimated']) {

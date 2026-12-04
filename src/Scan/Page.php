@@ -18,6 +18,7 @@ final class Page
     public float $nonStory = 0.0;     // rough score: above 0 leans advert or editorial, below 0 leans story
     public bool $small = false;       // an outlier small image: a scanner's tag page
     public bool $scannerName = false; // a file name like "scan by ..." or "tag.jpg"
+    public bool $tagImage = false;    // looks just like a scan group's credit page someone marked (Learned::isTag())
     public string $hint = '';         // story words from the file name ("Iron Man 03 - page 2.jpg")
     /** @var list<int> evidence per expected story, 0-8 */
     public array $match = [];
@@ -28,6 +29,7 @@ final class Page
     public ?string $kind = null;
     public ?int $story = null;        // index into the issue's expected stories, null for an unknown story
     public ?int $group = null;        // which story run of this issue the page is in
+    public ?int $halfOf = null;       // a spread scanned again as two pages: this is one half of that spread
 
     /** @param list<Word> $words */
     public function __construct(

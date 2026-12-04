@@ -27,7 +27,7 @@ use function ComicReader\h;
     <a class="brand" href="/">Comic Reader</a>
     <?php if ($user): ?>
       <nav class="account-nav" aria-label="Account">
-        <?php if ($canEdit): ?><a href="/review">Review<?= $reviewCount ? ' (' . $reviewCount . ')' : '' ?></a><?php endif ?>
+        <?php if ($canEdit): ?><a href="<?= h($reviewHref ?? '/review') ?>">Review<?= $reviewCount ? ' (' . $reviewCount . ')' : '' ?></a><?php endif ?>
         <?php if ($user['is_admin']): ?><a class="admin-link" href="/admin/users">Accounts</a> <a class="admin-link" href="/status">Status</a><?php endif ?>
         <a href="/account"><?= h($user['username']) ?><?= $user['reader_view'] ?? false ? ' (reader view)' : '' ?></a>
         <?php if ($passwords): ?><form method="post" action="/logout" class="sign-out"><?= ComicReader\View::csrfField() ?><button class="link">Sign out</button></form><?php endif ?>

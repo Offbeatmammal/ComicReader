@@ -10,7 +10,7 @@ declare(strict_types=1);
 namespace ComicReader;
 
 use ComicReader\Contents\{CsvFile, JsonFile, Story};
-use ComicReader\Scan\{Answer, Archive, PageJudge, Reviewer, Scanner, TextReader, Word};
+use ComicReader\Scan\{Answer, Archive, IssueList, Learned, Page, PageJudge, Reviewer, Scanner, TextReader, Word};
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 
@@ -132,6 +132,32 @@ $asked = $judge->asked;
 $check($scanner->run()['unchanged'] === 2 && $judge->asked === $asked, 'unchanged issues are skipped and nothing is asked again');
 $scanner->run(force: true);
 $check($judge->asked === $asked, 'a forced re-scan reuses the cached answers');
+
+// a spread scanned again as its two halves: the halves are marked, so they don't count and the site hides them
+mkdir("$tmp/library/halves", 0777, true);
+$jpeg = function (int $w, int $h, callable $draw): string {
+    $image = imagecreatetruecolor($w, $h);
+    imagefill($image, 0, 0, imagecolorallocate($image, 240, 240, 230));
+    $draw($image);
+    ob_start();
+    imagejpeg($image);
+    return (string) ob_get_clean();
+};
+$leftArt = fn($im, int $dx = 0) => imagefilledrectangle($im, $dx + 50, 100, $dx + 400, 600, imagecolorallocate($im, 20, 20, 20));
+$rightArt = fn($im, int $dx = 0) => imagefilledellipse($im, $dx + 350, 700, 500, 400, imagecolorallocate($im, 200, 30, 30));
+$zip = new \ZipArchive();
+$zip->open("$tmp/library/halves/Test Comics 003.cbz", \ZipArchive::CREATE);
+$zip->addFromString('p0.jpg', $jpeg(700, 1000, fn($im) => null));
+$zip->addFromString('p1.jpg', $jpeg(1400, 1000, function ($im) use ($leftArt, $rightArt) { $leftArt($im); $rightArt($im, 700); }));
+$zip->addFromString('p2.jpg', $jpeg(700, 1000, $leftArt));
+$zip->addFromString('p3.jpg', $jpeg(700, 1000, $rightArt));
+$zip->addFromString('p4.jpg', $jpeg(700, 1000, $leftArt)); // like the left half, but no spread before it
+$zip->close();
+$halves = new Imprint('halves', 'Test Comics', 'Issue', "$tmp/library/halves", "$tmp/index/halves");
+(new Scanner($halves, new Archive(), new FakeReader([]), null, 'Prompt.'))->run();
+$h = json_decode((string) file_get_contents("$tmp/index/halves/issues/0003.json"), true);
+$check(array_map(fn(array $p) => $p['half_of'] ?? null, $h['pages']) === [null, null, 1, 1, null]
+    && $h['pages'][2]['kind'] === $h['pages'][1]['kind'], 'a spread repeated as two pages: the halves ride with the spread');
 
 // a fallback model is asked only about what the first one left: here the first sees no story starts at all
 $blind = new FakeJudge(['p01.jpg' => ['kind' => 'story'], 'p05.jpg' => ['kind' => 'story']], 'small');
@@ -267,6 +293,38 @@ $check($second['imported'] === 2 && $after['kind'] === 'ad' && $after['episode_i
 $issueOne = (int) Db::one($pdo, "SELECT i.id FROM issue i JOIN imprint m ON m.id = i.imprint_id WHERE m.code = 'anthology' AND number = 1")['id'];
 $compare = Review::compare($lib->issue($issueOne), $lib->issuePages($issueOne));
 $check($compare[0]['expected'] === 3.0 && $compare[0]['actual'] === 2, 'Check pages compares pages with the contents list');
+
+// Rename or merge a story: its pages go to the other, a re-import doesn't bring the old one back, undo does
+$byImprint = [];
+foreach (Db::all($pdo, 'SELECT a.id, a.title, a.series_id, s.name, s.imprint_id FROM arc a JOIN series s ON s.id = a.series_id
+    WHERE EXISTS (SELECT 1 FROM episode e WHERE e.arc_id = a.id) ORDER BY a.id') as $a) {
+    $byImprint[$a['imprint_id']][] = $a;
+}
+[$from, $into] = array_values(array_filter($byImprint, fn(array $l) => count($l) >= 2))[0];
+$fromPages = array_column(Db::all($pdo, 'SELECT ep.page_id FROM episode e JOIN episode_page ep ON ep.episode_id = e.id WHERE e.arc_id = ?', [$from['id']]), 'page_id');
+[$target, $mergeLog] = (new Editor($pdo))->renameStory((int) $from['id'], $into['name'], $into['title'], null);
+$pdo->exec('UPDATE issue SET src_hash = NULL');
+$importer->run($config);
+$inTarget = fn() => (int) Db::one($pdo, 'SELECT COUNT(*) n FROM episode_page ep JOIN episode e ON e.id = ep.episode_id
+    WHERE e.arc_id = ? AND ep.page_id IN (' . implode(',', $fromPages) . ')', [$into['id']])['n'];
+$check($target === (int) $into['id'] && $inTarget() === count($fromPages)
+    && Db::one($pdo, 'SELECT 1 FROM arc WHERE series_id = ? AND title = ?', [$from['series_id'], $from['title']]) === null,
+    'merging a story moves its pages, and a re-import doesn’t bring it back');
+(new Editor($pdo))->undo($mergeLog);
+$check(Db::one($pdo, 'SELECT title FROM arc WHERE id = ?', [$from['id']])['title'] === $from['title'] && $inTarget() === 0
+    && (int) Db::one($pdo, 'SELECT COUNT(*) n FROM arc_alias')['n'] === 0, 'undoing the merge brings the story and its pages back');
+[$same, $retitle] = (new Editor($pdo))->renameStory((int) $into['id'], $into['name'], mb_strtoupper($into['title']), null);
+$check($same === (int) $into['id'] && Db::one($pdo, 'SELECT title FROM arc WHERE id = ?', [$same])['title'] === mb_strtoupper($into['title']),
+    'a new spelling of the same name renames the story in place');
+(new Editor($pdo))->undo($retitle);
+
+// a page marked as a scanner page is hidden from reading; undo shows it again
+$sp = (int) Db::one($pdo, "SELECT id FROM page WHERE hidden = 0 AND kind = 'story' LIMIT 1")['id'];
+$spLog = (new Editor($pdo))->apply('kind', [$sp], ['kind' => 'scanner'], null);
+$hiddenNow = (int) Db::one($pdo, 'SELECT hidden FROM page WHERE id = ?', [$sp])['hidden'];
+(new Editor($pdo))->undo($spLog);
+$check($hiddenNow === 1 && (int) Db::one($pdo, 'SELECT hidden FROM page WHERE id = ?', [$sp])['hidden'] === 0,
+    'a scanner page is hidden from reading, and undo shows it again');
 
 // ---- accounts ---------------------------------------------------------------------------------------------------
 $accounts = new Accounts($pdo);
@@ -405,6 +463,50 @@ $check($accounts->byName('newcomer') !== null && $accounts->imprintIds($accounts
 proc_terminate($server);
 
 // ---- small things -----------------------------------------------------------------------------------------------
+// An issue's own contents page: "SERIES // TITLE" headings, or series names alone; a heading hint finds other pages
+$w = fn(string $t, float $y, float $x) => new Word($t, $y, $x, 95);
+$page = fn(int $i, array $words) => new Page($i, "p$i.jpg", 1000, 1500, false, $words);
+$cover = $page(0, [$w('PLANET', .1, .3)]);
+$listPage = $page(1, [$w('I', .05, .3), $w('N', .05, .32), $w('THIS', .05, .35), $w('ISSUE', .05, .4),
+    $w('STAR', .2, .1), $w('PATROL', .2, .18), $w('//', .2, .26), $w('THE', .2, .3), $w('LOST', .2, .35), $w('MOON', .2, .4),
+    $w('Twelve', .2, .55), $w('words', .2, .6),
+    $w('JUNGLE', .4, .1), $w('GIRL', .4, .17), $w('//', .4, .23), $w('RIVER', .4, .27), $w('OF', .4, .33), $w('FIRE', .4, .36)]);
+$got = IssueList::read([$cover, $listPage], IssueList::HEADINGS, ['Star Patrol']);
+$check(array_map(fn(Story $s) => "$s->series: $s->title", $got) === ['Star Patrol: The Lost Moon', 'Jungle Girl: River of Fire'],
+    'an issue’s own contents page names its stories ("SERIES // TITLE", spaced-out heading)');
+$namesOnly = $page(1, [$w('THIS', .03, .3), $w('WEEK', .03, .36), $w('STAR', .2, .55), $w('PATROL', .2, .62),
+    $w('COVER', .3, .2), $w('ART', .3, .26), $w('JUNGLE', .5, .55), $w('GIRL', .5, .62), $w('NEXT', .7, .1)]);
+$check(IssueList::read([$cover, $namesOnly], IssueList::HEADINGS, ['Star Patrol', 'Jungle Girl']) === []
+    && array_map(fn(Story $s) => $s->series, IssueList::read([$cover, $namesOnly], [...IssueList::HEADINGS, 'This week'], ['Star Patrol', 'Jungle Girl']))
+        === ['Star Patrol', 'Jungle Girl'],
+    'a heading hint finds a contents page that says something else, and names only known series from a list of names');
+// "Tick" on Check pages selects the pages a flag is about
+$check(Review::flagPages('weak boundaries at pages 3-5', []) === [3, 4, 5] && Review::flagPages('page 7 dropped without evidence', []) === [7]
+    && Review::flagPages('DREDD has 8p, expected ~6', [['pos' => 1, 'series_code' => 'DREDD', 'hidden' => 0], ['pos' => 2, 'series_code' => 'DREDD', 'hidden' => 1],
+        ['pos' => 4, 'series_code' => 'OTHER', 'hidden' => 0]]) === [1]
+    && Review::flagPages('missing DREDD', []) === [],
+    'a flag names the pages its Tick link selects');
+$check(Review::kindOf(IssueList::FLAG) === 'listed' && Review::inGroup('minor', ['listed', 'weak'])
+    && Review::describe(IssueList::FLAG) === 'story names read from the issue’s own contents page: check them',
+    'a story list read from the page is a minor flag');
+$letter = $page(1, [$w('the', .1, .1), $w('contents', .1, .15), $w('of', .1, .22), $w('STAR', .3, .1), $w('PATROL', .3, .18)]);
+$check(IssueList::read([$cover, $letter], IssueList::HEADINGS, ['Star Patrol']) === [], '"contents" in a reader’s letter is no contents page');
+// Learning what the page calls a series, from issues with both the page and a contents list
+$listOf = fn(int $i) => [$cover, $page(1, [$w('IN', .05, .3), $w('THIS', .05, .33), $w('ISSUE', .05, .38),
+    $w('PATROL', .2, .1), $w('//', .2, .2), $w('PART', .2, .25), $w((string) $i, .2, .3),
+    $w('JUNGLE', .4, .1), $w('GIRL', .4, .17), $w('//', .4, .23), $w('RIVER', .4, .27)])];
+$expect = [new Story('Star Patrol Adventures', 'The Lost Moon'), new Story('Jungle Girl', 'River of Fire'), new Story('Planet Pin-ups')];
+$learned = [1 => IssueList::learn($listOf(1), IssueList::HEADINGS, $expect), 2 => IssueList::learn($listOf(2), IssueList::HEADINGS, $expect)];
+$check($learned[1] === [['patrol', 'Star Patrol Adventures']] && IssueList::aliases([1 => $learned[1]]) === []
+    && IssueList::aliases($learned) === ['patrol' => 'Star Patrol Adventures']
+    && IssueList::read($listOf(3), IssueList::HEADINGS, [], IssueList::aliases($learned))[0]->series === 'Star Patrol Adventures',
+    'a name the contents page prints differently is learned once two issues agree, and used where there is only the page');
+$check(IssueList::titleCase(['WHEN', 'A', 'G.I.', 'DIES']) === 'When a G.I. Dies', 'initials stay in capitals');
+
+$check(Story::repair('â€¦For the Future') === '…For the Future' && Story::repair('Ã¢â‚¬Â¦For the Future') === '…For the Future'
+    && Story::repair('SlÃƒÂ¡ine') === 'Sláine' && Story::repair('Café “quoted” €5') === 'Café “quoted” €5'
+    && Story::fromArray(['series' => 'CafÃ©', 'title' => 'An Eyeâ€¦'])->title === 'An Eye…',
+    'text read as Latin-1 or Windows-1252, once or twice over, is put back; good text is left alone');
 Numbering::register('Vol', 'volume');
 $check(Numbering::format('Vol', 3012) === '3.12' && Numbering::format('Vol', 5201) === '201'
     && Numbering::candidates('Vol', '3.12') === [3012], 'volume numbering: 3012 is 3.12, 5201 is 201');
@@ -413,6 +515,26 @@ $check(App::back('/\\evil.example') === '/' && App::back("/ok\n") === '/' && App
 $check(Review::describe('weak boundaries at pages 7-11') === 'unclear story boundaries at pages 8–12'
     && Review::describe('STARP has 1p, expected ~5', ['STARP' => 'Star Patrol']) === 'Star Patrol has 1 page, expected about 5',
     'scanner flags read as plain words, pages counted from 1');
+
+// What people fixed teaches the next issues: a story's last checked length, its title-page words, scanner pages
+$learn = new Learned(['STARPATROL|' => [40 => 7, 41 => 9]],
+    [40 => [['STARPATROL', ['PATR0L', 'LOST']]], 41 => [['STARPATROL', ['PATR0L']]], 42 => [['STARPATROL', ['PATR0L', 'MOON']]],
+     43 => [['JUNGLEGIRL', ['PATR0L']]], 44 => [['OTHER', ['MOON', 'LOST']], ['THIRD', ['MOON']]]]);
+$sp = new Story('Star Patrol');
+$check($learn->lengths([$sp, new Story('Star Patrol', pages: 5)], 42) === [0 => 9] && $learn->lengths([$sp], 46) === [],
+    'a story with no page count is expected as long as its last checked episode, within 4 issues');
+$check(($learn->titleWords(42)['STARPATROL'] ?? []) === ['PATR0L'] && $learn->titleWords(41)['STARPATROL'] === ['PATR0L']
+    && !isset($learn->titleWords(42)['JUNGLEGIRL']),
+    'title-page words are learned from 2 or more checked starts, leaving the issue itself out');
+$tagFile = sys_get_temp_dir() . '/cr-tag-' . getmypid() . '.jpg';
+$img = imagecreatetruecolor(48, 64);
+imagefilledrectangle($img, 0, 0, 23, 63, imagecolorallocate($img, 250, 250, 250));
+imagejpeg($img, $tagFile, 90);
+$tag = Learned::grey($tagFile);
+$check((new Learned(tags: [$tag]))->isTag($tagFile) && !(new Learned())->isTag($tagFile)
+    && !(new Learned(tags: [array_map(fn(int $v) => 255 - $v, $tag)]))->isTag($tagFile),
+    'a page that looks just like a marked scanner page is one');
+unlink($tagFile);
 $check(Images::bucket(1) === 800 && Images::bucket(1601) === 2000 && Images::bucket(9999) === 4000, 'image widths round up to the reader sizes');
 
 exec('rm -rf ' . escapeshellarg($tmp));

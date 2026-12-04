@@ -48,6 +48,38 @@ final readonly class Story
         return $this->code ?? self::codeFor($this->series);
     }
 
+    /**
+     * Text that was UTF-8 but was read as Latin-1 or Windows-1252, once or twice over, put back: "SlÃ¡ine" is
+     * Sláine, "â€¦For the Future" is …For the Future. Text that is already right comes back unchanged.
+     */
+    public static function repair(string $s): string
+    {
+        static $cp1252 = null; // "€" => 0x80: the characters Windows-1252 has where Latin-1 has control codes
+        if ($cp1252 === null) {
+            foreach (array_diff(range(0x80, 0x9F), [0x81, 0x8D, 0x8F, 0x90, 0x9D]) as $b) {
+                $cp1252[mb_convert_encoding(chr($b), 'UTF-8', 'Windows-1252')] = $b;
+            }
+        }
+        for ($i = 0; $i < 3 && preg_match('/[\x{C2}-\x{F4}][\x{80}-\x{BF}\x{152}\x{153}\x{160}\x{161}\x{178}\x{17D}\x{17E}\x{192}\x{2C6}\x{2DC}\x{2013}-\x{2122}]/u', $s); $i++) {
+            $bytes = '';
+            foreach (mb_str_split($s) as $c) {
+                $o = mb_ord($c);
+                if ($o < 0x100) {
+                    $bytes .= chr($o);
+                } elseif (isset($cp1252[$c])) {
+                    $bytes .= chr($cp1252[$c]);
+                } else {
+                    return $s; // a character neither encoding has: real text, not a misreading
+                }
+            }
+            if (!mb_check_encoding($bytes, 'UTF-8')) {
+                break;
+            }
+            $s = $bytes;
+        }
+        return $s;
+    }
+
     public static function codeFor(string $name): string
     {
         return strtoupper(substr((string) preg_replace('/[^A-Za-z0-9]+/', '', $name), 0, 16));
@@ -60,8 +92,8 @@ final readonly class Story
         $list = static fn(mixed $v): array => is_array($v) ? array_values($v)
             : array_values(array_filter(array_map('trim', explode(';', (string) $v)), 'strlen'));
         return new self(
-            series: trim((string) ($row['series'] ?? '')),
-            title: trim((string) ($row['title'] ?? '')),
+            series: self::repair(trim((string) ($row['series'] ?? ''))),
+            title: self::repair(trim((string) ($row['title'] ?? ''))),
             code: isset($row['code']) && $row['code'] !== '' ? (string) $row['code'] : null,
             part: $int($row['part'] ?? null),
             pages: $int($row['pages'] ?? null),
@@ -69,7 +101,7 @@ final readonly class Story
             last: $int($row['last'] ?? null),
             episodes: $int($row['episodes'] ?? null),
             skip: array_map('intval', $list($row['skip'] ?? [])),
-            creators: array_map('strval', $list($row['creators'] ?? [])),
+            creators: array_map(fn(mixed $c) => self::repair((string) $c), $list($row['creators'] ?? [])),
             source: isset($row['source']) && $row['source'] !== '' ? (string) $row['source'] : null,
             optional: (bool) ($row['optional'] ?? false),
         );

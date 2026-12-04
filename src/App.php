@@ -51,6 +51,7 @@ final readonly class App
             ['POST', '#^/status/scan$#', $this->scanNow(...), 'admin'],
             ['POST', '#^/edit$#', $this->edit(...), 'editor'],
             ['POST', '#^/edit/undo$#', $this->undo(...), 'editor'],
+            ['POST', '#^/edit/story$#', $this->renameStory(...), 'editor'],
             ['GET', '#^/edit/stories$#', $this->stories(...), 'editor'],
             ['GET', '#^/review$#', $this->review(...), 'editor'],
             ['GET', '#^/review/unassigned$#', $this->reviewUnassigned(...), 'editor'],
@@ -106,6 +107,7 @@ final readonly class App
                 }
                 $canEdit = $user !== null && Accounts::canEdit($user);
                 View::share(['user' => $user, 'csrf' => $this->auth->csrf(), 'canEdit' => $canEdit, 'passwords' => $this->auth->usesPasswords(),
+                    'reviewHref' => $canEdit ? self::reviewList() : '/review',
                     'reviewCount' => $canEdit && !str_starts_with($path, '/img/') ? $this->lib->reviewCount($this->accounts->imprintIds($user)) : 0,
                     // a one-off message (and undo) for the page this redirect lands on; images and posts leave it
                     'flash' => $method === 'GET' && !str_starts_with($path, '/img/') && !str_starts_with($path, '/edit/') ? self::flash() : null]);
@@ -287,6 +289,9 @@ final readonly class App
         }
         return View::render('arc', Library::title($arc['title'], $arc['series_name']), self::arcCrumbs($arc), ['arc' => $arc, 'episodes' => $episodes,
             'next' => $this->lib->nextArc((int) $id),
+            // any page of this title: the rename form's name completion asks /edit/stories by page
+            'firstPage' => $episodes ? reset($episodes)['pages'][0]['id'] : (Db::one($this->pdo, 'SELECT p.id FROM page p
+                JOIN issue i ON i.id = p.issue_id WHERE i.imprint_id = ? LIMIT 1', [$arc['imprint_id']])['id'] ?? null),
             'mark' => (new Bookmarks($this->pdo))->get((int) $this->auth->user()['id'], "/read/arc/{$arc['id']}/"),
             'read' => isset((new Bookmarks($this->pdo))->finished((int) $this->auth->user()['id'], 'arc')[(int) $id])]);
     }
@@ -349,13 +354,19 @@ final readonly class App
         }
         $next = ($id2 = $this->lib->neighbour($issue, 1)) ? $this->lib->issue($id2) : null;
         $plural = self::plural($issue['number_label']);
-        return $this->renderReader("/read/issue/{$issue['id']}/", "{$issue['imprint_name']} $label", $pages, $n, [
+        // opened while checking this issue's pages: the trail leads back to the check, not the reading list
+        $checking = ($_SESSION['review_issue']['id'] ?? 0) === (int) $id && Accounts::canEdit($this->auth->user())
+            ? self::back($_SESSION['review_issue']['url']) : null;
+        return $this->renderReader("/read/issue/{$issue['id']}/", "{$issue['imprint_name']} $label", $pages, $n, $checking ? [
+            ['Review', self::reviewList()],
+            ["Check $label", $checking],
+        ] : [
             [$issue['imprint_name'], "/i/{$issue['imprint_code']}"],
             [$plural, "/i/{$issue['imprint_code']}/issues"],
             [$label, "/issue/{$issue['id']}"],
         ], [
             'next' => $next ? ['Next: ' . issueName($next['number_label'], $next['number']), "/read/issue/{$next['id']}/1"] : null,
-            'back' => ["Back to $plural", "/i/{$issue['imprint_code']}/issues"],
+            'back' => $checking ? ["Back to checking $label", $checking] : ["Back to $plural", "/i/{$issue['imprint_code']}/issues"],
         ]);
     }
 
@@ -661,6 +672,28 @@ final readonly class App
         return null;
     }
 
+    /** Rename a story, or merge it into the one with the new name (Editor::renameStory). */
+    private function renameStory(): null
+    {
+        $arc = $this->lib->arc((int) ($_POST['arc_id'] ?? 0)) ?? throw new NotFound('story');
+        $this->visible($arc['imprint_id']);
+        $series = trim((string) ($_POST['new_series'] ?? '')) ?: $arc['series_name'];
+        $title = trim((string) ($_POST['new_title'] ?? ''));
+        $into = Db::one($this->pdo, 'SELECT a.id FROM arc a JOIN series s ON s.id = a.series_id
+            WHERE s.imprint_id = ? AND s.name = ? COLLATE NOCASE AND a.title = ? COLLATE NOCASE AND a.id <> ?',
+            [$arc['imprint_id'], $series, $title ?: Importer::UNTITLED, $arc['id']]);
+        try {
+            [$target, $log] = (new Editor($this->pdo))->renameStory((int) $arc['id'], $series, $title, (int) $this->auth->user()['id']);
+            $now = $this->lib->arc($target);
+            self::flash(($into ? 'Merged into ' : 'Renamed to ') . Library::storyName($now['series_name'], $now['title']) . '.', $log);
+            self::redirect("/arc/$target");
+        } catch (\InvalidArgumentException $e) {
+            self::flash($e->getMessage());
+            self::redirect("/arc/{$arc['id']}");
+        }
+        return null;
+    }
+
     private function undo(): null
     {
         $editor = new Editor($this->pdo);
@@ -671,6 +704,10 @@ final readonly class App
             }
             $done = $editor->undo($log);
             self::flash($done ? 'Undone.' : 'That edit was already undone.');
+            if ($done && ($story = $editor->storyOf($log))) { // a rename or merge: back to the story as it was
+                self::redirect("/arc/$story");
+                return null;
+            }
         } catch (\InvalidArgumentException | NotFound $e) {
             self::flash($e instanceof NotFound ? 'That edit can’t be undone from your account.' : $e->getMessage());
         }
@@ -687,6 +724,13 @@ final readonly class App
         $page = $this->lib->page((int) ($_GET['page'] ?? 0)) ?? throw new NotFound('page');
         $this->visible($page['imprint_id']);
         $q = trim((string) ($_GET['q'] ?? ''));
+        if (isset($_GET['names'])) { // "New story" completion: series names, or a series' story titles
+            header('Content-Type: application/json');
+            header('Cache-Control: private, no-store');
+            $series = trim((string) ($_GET['series'] ?? ''));
+            echo json_encode($this->lib->storyNames((int) $page['imprint_id'], $q, $series === '' ? null : $series), JSON_THROW_ON_ERROR);
+            return null;
+        }
         $rows = $q === '' ? $this->lib->issueStories($this->lib->issue((int) $page['issue_id']))
             : $this->lib->searchArcs((int) $page['imprint_id'], $q);
         header('Content-Type: application/json');
@@ -714,6 +758,7 @@ final readonly class App
         $pages = max(1, (int) ceil(count($queue) / self::REVIEW_PER_PAGE));
         $page = min($pages, max(1, (int) ($_GET['page'] ?? 1)));
         $rows = array_slice($queue, ($page - 1) * self::REVIEW_PER_PAGE, self::REVIEW_PER_PAGE);
+        $_SESSION['review_list'] = $_SERVER['REQUEST_URI'] ?? '/review'; // Review links lead back here: same page and sort
         $issueIds = array_column($rows, 'id');
         return View::render('review', 'Review', [['Review', null]], [
             'tab' => 'flagged', 'group' => $group, 'sort' => $sort, 'page' => $page, 'pages' => $pages,
@@ -772,7 +817,7 @@ final readonly class App
             }
             if (isset($_POST['next']) && count($issueIds) === 1) {
                 $next = $review->next($ids, $group, $sort, $issueIds[0]);
-                $to = $next === null ? '/review?' . http_build_query(['f' => $group, 'sort' => $sort])
+                $to = $next === null ? self::reviewList($group, $sort)
                     : "/issue/$next?" . http_build_query(['review' => 1, 'f' => $group, 'sort' => $sort]);
             }
             $log = (new Editor($this->pdo))->verify($issueIds, (int) $this->auth->user()['id']);
@@ -809,10 +854,16 @@ final readonly class App
             return null;
         }
         [$group, $sort] = self::reviewParams();
-        return ['queued' => $queued, 'group' => $group, 'sort' => $sort, 'compare' => Review::compare($issue, $pages),
+        return ['queued' => $queued, 'group' => $group, 'sort' => $sort, 'list' => self::reviewList($group, $sort), 'compare' => Review::compare($issue, $pages),
             'next' => (new Review($this->pdo))->next($this->accounts->imprintIds($this->auth->user()), $group, $sort, (int) $issue['id']),
             'story' => ($arc = $this->lib->arc((int) ($_GET['story'] ?? 0))) && (int) $arc['imprint_id'] === (int) $issue['imprint_id']
                 ? ['id' => (int) $arc['id'], 'label' => Library::storyName($arc['series_name'], $arc['title'])] : null];
+    }
+
+    /** The queue list this editor last looked at (its page, group and sort), else the queue for this group and sort. */
+    private static function reviewList(string $group = 'all', string $sort = 'worst'): string
+    {
+        return self::back($_SESSION['review_list'] ?? '/review?' . http_build_query(['f' => $group, 'sort' => $sort]));
     }
 
     /** @return array{0: string, 1: string} valid queue group and sort from a request */
@@ -884,11 +935,21 @@ final readonly class App
             }
             $last = $p['episode_id'];
         }
-        return View::render('issue', "{$issue['imprint_name']} $label", [
+        if ($check) { // the issue reader leads back here while this is the issue being checked
+            $_SESSION['review_issue'] = ['id' => (int) $id, 'url' => $_SERVER['REQUEST_URI'] ?? "/issue/$id?check=1"];
+        } elseif (($_SESSION['review_issue']['id'] ?? 0) === (int) $id) {
+            unset($_SESSION['review_issue']); // back to reading it
+        }
+        // Checking stays in the review trail: Review > issue > Check pages, not the reading trail
+        return View::render('issue', "{$issue['imprint_name']} $label", $check ? [
+            ['Review', self::reviewList(...self::reviewParams())],
+            ["{$issue['imprint_name']} $label", "/issue/{$issue['id']}"],
+            ['Check pages', null],
+        ] : [
             [$issue['imprint_name'], "/i/{$issue['imprint_code']}"],
             [self::plural($issue['number_label']), "/i/{$issue['imprint_code']}/issues"],
-            [$label, $check ? "/issue/{$issue['id']}" : null],
-        ] + ($check ? [3 => ['Check pages', null]] : []), [
+            [$label, null],
+        ], [
             'issue' => $issue, 'check' => $check, 'contents' => $contents, 'names' => $check ? $this->lib->seriesNames() : [],
             // editors see hidden pages on the sheet, marked: the preview of what readers never see
             'pages' => $pages = $this->lib->issuePages((int) $id, $check),

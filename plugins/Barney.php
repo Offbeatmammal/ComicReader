@@ -99,20 +99,14 @@ final class Barney implements Source
     }
 
     /**
-     * Plain text from an HTML fragment. Some pages were saved as UTF-8 read as Latin-1 (once or twice over), which
-     * turns "Sláine" into "SlÃ¡ine": undo that, so names match what is printed on the page.
+     * Plain text from an HTML fragment. Some pages were saved as UTF-8 read as Latin-1 or Windows-1252 (once or twice
+     * over), which turns "Sláine" into "SlÃ¡ine": undo that (Story::repair()), so names match the page.
      */
     private static function text(string $fragment): string
     {
         $s = (string) preg_replace('/<br\s*\/?>/i', "\n", $fragment);
         $s = trim(html_entity_decode(strip_tags($s), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
-        for ($i = 0; $i < 3 && preg_match('/[ÃÂ][\x{80}-\x{BF}]/u', $s); $i++) {
-            $fixed = mb_convert_encoding($s, 'ISO-8859-1', 'UTF-8');
-            if (!mb_check_encoding($fixed, 'UTF-8')) {
-                break;
-            }
-            $s = $fixed;
-        }
+        $s = Story::repair($s);
         return (string) preg_replace(['/[ \t]+/', '/ *\n\s*/'], [' ', "\n"], $s);
     }
 }

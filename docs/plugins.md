@@ -30,6 +30,34 @@ the GCD's issue numbers as printed, so a series the GCD numbers differently need
 The GCD's data is licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The issue page credits it
 under the expected contents. Keep that credit if you change the templates.
 
+## The issue's own contents page
+
+Many anthologies print their own contents near the front: "IN THIS ISSUE", then one heading per story. When no
+contents source knows an issue (or none is set), the scanner reads that page and uses it as the issue's contents
+list. It reads two layouts:
+
+- one heading per story, `SERIES // TITLE`, in capitals. A series the site already has is spelt the site's way; an
+  unknown one is kept as printed.
+- a series name in capitals over each blurb, with no titles. Here only series the site already has are taken, so
+  words like "COVER ART" are not mistaken for stories.
+
+It looks at the first six pages for a heading in capitals: `IN THIS ISSUE` or `CONTENTS`, spaced-out lettering
+included. If your title's contents page says something else, give its headings per imprint:
+
+```php
+'list_headings' => ['THIS WEEK', 'ALSO INSIDE'],
+```
+
+Contents pages often print a shorter or older name than your contents source uses ("PATROL" for Star Patrol
+Adventures). Issues that have both a contents page and a contents source teach the scanner these names. A name on
+the page that matched nothing is paired with the one expected series nothing else matched, if the two share a word
+or read alike. Once two issues agree on a pairing, it is used for the issues that only have the page. The pairings
+are kept per issue in `{index}/list_aliases.json`, and a rescan of an issue replaces that issue's pairings.
+
+An issue named this way is flagged "story names read from the issue's own contents page: check them". The review
+queue counts it as minor, so one tap on Looks right confirms it. The flag clears once every story page has been set
+by hand.
+
 ## Combining sources
 
 `Combined` trusts its first source and fills gaps from the others: page counts the first leaves out, and stories it

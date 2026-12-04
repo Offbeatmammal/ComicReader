@@ -44,3 +44,81 @@
   addEventListener('scroll', hide, { passive: true });
   addEventListener('keydown', (e) => { if (e.key === 'Escape') hide(); });
 })();
+
+// Check pages on a touch screen (no hover): tapping a thumbnail opens the page large in a dialog instead of leaving
+// for the reader. Tap the page to zoom in (drag to pan), swipe or ‹ › to step through, Tick to tick it on the sheet.
+(() => {
+  'use strict';
+  if (!document.querySelector('.sheet[data-zoom]')) return;
+  // edit.js swaps the sheet after each edit: look it up each time
+  const pages = () => [...document.querySelectorAll('.sheet[data-zoom] li')].filter((li) => li.querySelector('a > img[src^="/img/thumb/"]'));
+  let items = pages();
+  let by = 'mouse';
+  addEventListener('pointerdown', (e) => { by = e.pointerType; }, true);
+  addEventListener('keydown', () => { by = 'key'; }, true);
+  const dlg = document.createElement('dialog');
+  dlg.className = 'zoom';
+  dlg.setAttribute('aria-label', 'Page');
+  dlg.innerHTML = `<div class="zoom-bar"><button type="button" data-step="-1" aria-label="Previous page">‹</button>
+    <span class="zoom-label"></span><button type="button" data-step="1" aria-label="Next page">›</button>
+    <button type="button" class="zoom-tick" aria-pressed="false">Tick</button><a class="zoom-open">Reader</a>
+    <button type="button" class="zoom-close" aria-label="Close">✕</button></div><div class="zoom-view"><img alt=""></div>`;
+  document.body.append(dlg);
+  const view = dlg.querySelector('.zoom-view');
+  const img = view.querySelector('img');
+  const tick = dlg.querySelector('.zoom-tick');
+  let at = 0;
+
+  const show = (k) => {
+    at = (k + items.length) % items.length;
+    const li = items[at];
+    const thumb = li.querySelector('a > img');
+    const id = thumb.getAttribute('src').match(/\d+$/)[0];
+    const w = Math.min(4000, Math.round(innerWidth * devicePixelRatio * (thumb.classList.contains('spread') ? 2 : 1.5)));
+    view.classList.remove('zoomed');
+    img.src = `/img/page/${id}?w=${w}`;
+    img.alt = thumb.alt;
+    dlg.querySelector('.zoom-label').textContent = li.dataset.story ?? (li.querySelector('label, span')?.textContent ?? '').trim();
+    dlg.querySelector('.zoom-open').href = li.querySelector('a').href;
+    const box = li.querySelector('input.pick');
+    tick.hidden = !box;
+    tick.setAttribute('aria-pressed', String(!!box?.checked));
+    if (!dlg.open) dlg.showModal();
+  };
+  document.addEventListener('click', (e) => {
+    const li = e.target.closest?.('.sheet[data-zoom] li');
+    if (by !== 'touch' && by !== 'pen' || !li || !e.target.closest('a')) return;
+    items = pages();
+    if (!items.includes(li)) return;
+    e.preventDefault();
+    show(items.indexOf(li));
+  });
+  dlg.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (b?.dataset.step) show(at + Number(b.dataset.step));
+    else if (b === tick) {
+      items[at].querySelector('input.pick').click(); // edit.js counts it like a tap on the sheet
+      tick.setAttribute('aria-pressed', String(items[at].querySelector('input.pick').checked));
+    } else if (b?.classList.contains('zoom-close')) dlg.close();
+  });
+  // a tap on the page zooms in or out; a sideways swipe (not zoomed) steps
+  let x0 = null;
+  view.addEventListener('pointerdown', (e) => { x0 = e.clientX; });
+  view.addEventListener('pointerup', (e) => {
+    if (x0 === null) return;
+    const dx = e.clientX - x0;
+    x0 = null;
+    if (Math.abs(dx) < 10) {
+      const zoom = !view.classList.contains('zoomed');
+      const r = img.getBoundingClientRect(); // object-fit: contain, so the page is centred in the box
+      const k = Math.min(r.width / (img.naturalWidth || 1), r.height / (img.naturalHeight || 1));
+      const pw = img.naturalWidth * k, ph = img.naturalHeight * k;
+      const fx = Math.max(0, Math.min(1, (e.clientX - r.left - (r.width - pw) / 2) / pw));
+      const fy = Math.max(0, Math.min(1, (e.clientY - r.top - (r.height - ph) / 2) / ph));
+      view.classList.toggle('zoomed', zoom);
+      if (zoom) view.scrollTo(fx * view.scrollWidth - view.clientWidth / 2, fy * view.scrollHeight - view.clientHeight / 2);
+    } else if (Math.abs(dx) > 50 && !view.classList.contains('zoomed')) show(at + (dx < 0 ? 1 : -1));
+  });
+  view.addEventListener('pointercancel', () => { x0 = null; });
+  dlg.addEventListener('close', () => { img.removeAttribute('src'); });
+})();

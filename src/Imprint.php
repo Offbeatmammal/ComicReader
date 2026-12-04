@@ -19,6 +19,8 @@ final readonly class Imprint
         public string $stories = 'many',    // one: each issue is an episode of one story | many: an anthology
         public ?Source $contents = null,    // what each issue should contain, if known
         public bool $scan = true,           // scanned by bin/scan.php without naming it
+        /** @var list<string> extra headings that mark the issue's own contents page (Scan\IssueList) */
+        public array $listHeadings = [],
     ) {}
 
     public function thumbPath(int $number, string $thumb): string

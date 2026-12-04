@@ -419,10 +419,17 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
 
+  let lastEdge = 0;
   function tap(x, y) {
-    if (x < W * 0.25) { lastTap = null; step(-1); return; }
-    if (x > W * 0.75) { lastTap = null; step(1); return; }
     const now = performance.now();
+    if (x < W * 0.25 || x > W * 0.75) {
+      // One click, one page: an edge tap 80 ms after the last is the same click arriving twice (seen on a laptop
+      // trackpad); nobody clicks that fast on purpose, so quick deliberate taps still each turn a page.
+      if (now - lastEdge < 80) return;
+      lastEdge = now; lastTap = null;
+      step(x < W * 0.25 ? -1 : 1);
+      return;
+    }
     if (lastTap && now - lastTap.t < 300 && Math.hypot(x - lastTap.x, y - lastTap.y) < 40) {
       clearTimeout(tapTimer); lastTap = null;
       if (scale > 1) { scale = 1; clamp(); apply(true); } else zoomTo(x, y, 2.5);
