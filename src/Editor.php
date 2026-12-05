@@ -30,6 +30,9 @@ final readonly class Editor
         if (!$pageIds) {
             throw new \InvalidArgumentException('Choose at least one page.');
         }
+        if ($action === 'unpair') { // the other half of each spread changes too: snapshot it, so undo hides it again
+            $pageIds = $this->withHalves($pageIds);
+        }
         $this->pdo->beginTransaction();
         try {
             $before = $this->snapshot($pageIds);
@@ -43,6 +46,9 @@ final readonly class Editor
                     . ", source = 'manual' WHERE id IN ($in)"),
                 'kind' => $this->setKind($in, PageKind::tryFrom($opts['kind'] ?? '')
                     ?? throw new \InvalidArgumentException('Choose what kind of page it is.')),
+                'pair' => $this->pair($pageIds),
+                'place' => $this->place($pageIds, (int) ($opts['after'] ?? -1)),
+                'unpair' => $this->unpair($in),
                 'assign' => $created = $this->assign($before, trim($opts['series'] ?? '') !== ''
                     ? $this->story($this->imprintOf((int) $before[0]['issue_id']), $opts['series'], $opts['title'] ?? '')
                     : (int) ($opts['arc_id'] ?? 0)),
@@ -150,10 +156,18 @@ final readonly class Editor
             $restoreEp->execute([$e['id'], $e['arc_id'], $e['issue_id'], $e['number'], $e['source']]);
         }
         $page = $this->pdo->prepare('UPDATE page SET kind = ?, hidden = ?, source = ? WHERE id = ?');
+        $shape = $this->pdo->prepare('UPDATE page SET w = ?, spread = ?, pair_with = ? WHERE id = ?'); // older edits lack these
+        $placed = $this->pdo->prepare('UPDATE page SET place = ? WHERE id = ?');
         $unlink = $this->pdo->prepare('DELETE FROM episode_page WHERE page_id = ?');
         $link = $this->pdo->prepare('INSERT INTO episode_page (episode_id, page_id, ord) VALUES (?, ?, ?)');
         foreach ($p['pages'] as $s) {
             $page->execute([$s['kind'], $s['hidden'], $s['source'], $s['id']]);
+            if (array_key_exists('pair_with', $s)) {
+                $shape->execute([$s['w'], $s['spread'], $s['pair_with'], $s['id']]);
+            }
+            if (array_key_exists('place', $s)) {
+                $placed->execute([$s['place'], $s['id']]);
+            }
             $unlink->execute([$s['id']]);
             if ($s['episode_id'] !== null) {
                 $link->execute([$s['episode_id'], $s['id'], $s['ord']]);
@@ -172,9 +186,90 @@ final readonly class Editor
     /** @return list<array{id: int, issue_id: int, kind: string, hidden: int, source: string, episode_id: ?int, ord: ?int}> */
     private function snapshot(array $pageIds): array
     {
-        return Db::all($this->pdo, 'SELECT p.id, p.issue_id, p.kind, p.hidden, p.source, ep.episode_id, ep.ord
+        return Db::all($this->pdo, 'SELECT p.id, p.issue_id, p.kind, p.hidden, p.source, p.w, p.spread, p.pair_with, p.place, ep.episode_id, ep.ord
             FROM page p LEFT JOIN episode_page ep ON ep.page_id = p.id
             WHERE p.id IN (' . implode(',', $pageIds) . ')');
+    }
+
+    /**
+     * Two pages that are the halves of one spread (scanned apart, with no scan of the whole) read as one: the left page
+     * shows both side by side (Images) and becomes a spread, as wide as both at its height; the right one is hidden.
+     * @param list<int> $pageIds
+     */
+    private function pair(array $pageIds): void
+    {
+        $halves = Db::all($this->pdo, 'SELECT id, issue_id, w, h, pair_with FROM page WHERE id IN ('
+            . implode(',', $pageIds) . ') ORDER BY at, pos');
+        if (count($halves) !== 2 || $halves[0]['issue_id'] !== $halves[1]['issue_id']) {
+            throw new \InvalidArgumentException('Tick the two halves of one spread, in the same issue.');
+        }
+        [$l, $r] = $halves;
+        $joined = (int) Db::one($this->pdo, 'SELECT COUNT(*) AS n FROM page WHERE pair_with IN (?, ?)', [$l['id'], $r['id']])['n'];
+        if ($l['pair_with'] !== null || $r['pair_with'] !== null || $joined) {
+            throw new \InvalidArgumentException('One of those pages is already half of a spread: split it first.');
+        }
+        $w = $l['w'] && $l['h'] && $r['w'] && $r['h'] ? $l['w'] + (int) round($r['w'] * $l['h'] / $r['h']) : $l['w'];
+        $this->pdo->prepare("UPDATE page SET pair_with = ?, w = ?, spread = 1, source = 'manual' WHERE id = ?")
+            ->execute([$r['id'], $w, $l['id']]);
+        $this->pdo->prepare("UPDATE page SET hidden = 1, source = 'manual' WHERE id = ?")->execute([$r['id']]);
+    }
+
+    /**
+     * Pages scanned out of order (prog 278: a story's first page filed at the back) read after page $after (as the
+     * sheet numbers them, from 1; 0 puts them first). Only the reading order moves (page.place): pos stays the scan
+     * order, which the scanner's flags and corrections lines count in.
+     * shortcut: the scanner still sees the scan order; write a move back to corrections/ if its cut needs it.
+     * @param list<int> $pageIds
+     */
+    private function place(array $pageIds, int $after): void
+    {
+        $issues = array_unique(array_column(Db::all($this->pdo, 'SELECT issue_id FROM page WHERE id IN ('
+            . implode(',', $pageIds) . ')'), 'issue_id'));
+        if (count($issues) !== 1 || $after < 0) {
+            throw new \InvalidArgumentException('Choose pages of one issue, and the page to put them after.');
+        }
+        $rows = Db::all($this->pdo, 'SELECT id, pos, at FROM page WHERE issue_id = ? AND missing = 0 ORDER BY at, pos', [$issues[0]]);
+        $moving = array_values(array_filter($rows, fn(array $r) => in_array((int) $r['id'], $pageIds, true)));
+        $staying = array_values(array_filter($rows, fn(array $r) => !in_array((int) $r['id'], $pageIds, true)));
+        if ($after === 0) {
+            $lo = (float) ($rows[0]['at'] ?? 0) - 1;
+        } else {
+            $target = array_find($rows, fn(array $r) => (int) $r['pos'] === $after - 1)
+                ?? throw new \InvalidArgumentException("There is no page $after in this issue.");
+            if (in_array((int) $target['id'], $pageIds, true)) {
+                throw new \InvalidArgumentException('Put the pages after a page you have not ticked.');
+            }
+            $lo = (float) $target['at'];
+        }
+        $next = array_find($staying, fn(array $r) => (float) $r['at'] > $lo);
+        $hi = $next !== null ? (float) $next['at'] : $lo + 1;
+        $set = $this->pdo->prepare("UPDATE page SET place = ?, source = 'manual' WHERE id = ?");
+        foreach ($moving as $k => $r) { // in their reading order, evenly between the page and the one after it
+            $set->execute([$lo + ($hi - $lo) * ($k + 1) / (count($moving) + 1), $r['id']]);
+        }
+    }
+
+    /** Split joined spreads among these pages (either half ticked) back into two pages, both shown. */
+    private function unpair(string $in): void
+    {
+        $lefts = Db::all($this->pdo, "SELECT l.id, l.w, l.h, r.id AS rid, r.w AS rw, r.h AS rh FROM page l JOIN page r ON r.id = l.pair_with
+            WHERE l.id IN ($in) OR r.id IN ($in)");
+        if (!$lefts) {
+            throw new \InvalidArgumentException('None of those pages is half of a joined spread.');
+        }
+        foreach ($lefts as $s) {
+            $w = $s['w'] && $s['h'] && $s['rw'] && $s['rh'] ? $s['w'] - (int) round($s['rw'] * $s['h'] / $s['rh']) : $s['w'];
+            $this->pdo->prepare("UPDATE page SET pair_with = NULL, w = ?, spread = 0, source = 'manual' WHERE id = ?")->execute([$w, $s['id']]);
+            $this->pdo->prepare("UPDATE page SET hidden = 0, source = 'manual' WHERE id = ?")->execute([$s['rid']]);
+        }
+    }
+
+    /** @param list<int> $pageIds @return list<int> these pages and the other half of any joined spread among them */
+    private function withHalves(array $pageIds): array
+    {
+        $in = implode(',', $pageIds);
+        $more = Db::all($this->pdo, "SELECT id, pair_with FROM page WHERE (id IN ($in) AND pair_with IS NOT NULL) OR pair_with IN ($in)");
+        return array_values(array_unique([...$pageIds, ...array_map('intval', array_merge(array_column($more, 'id'), array_column($more, 'pair_with')))]));
     }
 
     private function setKind(string $in, PageKind $kind): void
@@ -215,7 +310,10 @@ final readonly class Editor
                 SELECT ?, id, pos FROM page WHERE id = ?')->execute([$episodeId, $p['id']]);
         }
         $in = implode(',', array_column($pages, 'id'));
-        $this->pdo->exec("UPDATE page SET kind = 'story', source = 'manual' WHERE id IN ($in)");
+        // the issue's front cover stays its cover: moved into a story, it is both (early progs open a story on it)
+        $this->pdo->exec("UPDATE page SET kind = CASE WHEN kind = 'cover' AND NOT EXISTS (SELECT 1 FROM page c
+                WHERE c.issue_id = page.issue_id AND c.kind = 'cover' AND c.missing = 0 AND c.pos < page.pos)
+                THEN 'cover' ELSE 'story' END, source = 'manual' WHERE id IN ($in)");
         return $created;
     }
 

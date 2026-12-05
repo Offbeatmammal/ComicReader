@@ -19,6 +19,9 @@ issue's own front or back cover.
 
 starts_story is true when this is the first page of a story: it shows the story's title, usually with a credit box
 or a large opening panel. A logo in a "next issue" or "coming soon" box, or on an ad, does not start a story.
+An issue's front cover is sometimes also the first page of a story: its art is the story's opening panel or panels,
+with speech balloons or captions, and the story's logo. Then kind is "cover" and starts_story is true. A cover that
+only shows characters, with the comic's name and cover lines, does not start a story.
 
 series is the name of the strip or feature as printed on the page, and title is the story's own title if it has one.
 Titles are usually at the top of a story's first page, but may run down the side of the page, sit in a banner at

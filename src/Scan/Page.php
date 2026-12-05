@@ -32,6 +32,7 @@ final class Page
     public ?int $story = null;        // index into the issue's expected stories, null for an unknown story
     public ?int $group = null;        // which story run of this issue the page is in
     public ?int $halfOf = null;       // a spread scanned again as two pages: this is one half of that spread
+    public ?int $pair = null;         // a spread scanned only as two halves: this left half's right half (Scanner)
 
     /** @param list<Word> $words */
     public function __construct(
@@ -47,7 +48,7 @@ final class Page
     /** Pages a spread counts as. */
     public function length(): int
     {
-        return $this->spread ? 2 : 1;
+        return $this->spread || $this->pair !== null ? 2 : 1;
     }
 
     public function text(?float $from = null, ?float $to = null): string

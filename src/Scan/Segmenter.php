@@ -163,6 +163,15 @@ final class Segmenter
         }
     }
 
+    /** The expected story a read story start names, when exactly one is (several may share a code: episodes of one). */
+    private function readCode(Answer $read): ?string
+    {
+        $named = $read->startsStory && $read->name() !== '' ? array_values(array_unique(array_map(
+            fn(int $s) => $this->stories[$s]->seriesCode(),
+            array_keys(array_filter($this->stories, fn(Story $s) => Reviewer::sameStory($read, $s)))))) : [];
+        return count($named) === 1 ? $named[0] : null;
+    }
+
     /** The model's answers become page evidence: its kind of page, and which expected story a start names. */
     private function applyReads(): void
     {
@@ -171,10 +180,7 @@ final class Segmenter
             if ($read === null) {
                 continue;
             }
-            $named = $read->startsStory && $read->name() !== '' ? array_values(array_unique(array_map(
-                fn(int $s) => $this->stories[$s]->seriesCode(),
-                array_keys(array_filter($this->stories, fn(Story $s) => Reviewer::sameStory($read, $s)))))) : [];
-            $code = count($named) === 1 ? $named[0] : null; // several stories may share a code (episodes of one)
+            $code = $this->readCode($read);
             $this->readStart[$k] = $code;
             if (in_array($read->kind, ['ad', 'editorial', 'text'], true)) {
                 $p->nonStory = max($p->nonStory, 3.0);
@@ -484,6 +490,20 @@ final class Segmenter
                 $flags[] = "page {$p->index} read as the start of $code";
             } elseif ($read->isStory() && !$read->startsStory && $first && $isStory($t - 1)) {
                 $flags[] = "page {$p->index} read as more of the story before it";
+            }
+        }
+        // A front cover that is also its story's first page (some comics open a story on the cover): the model read it
+        // as a story start naming the story right after it, or naming none, and that story's first page was not read
+        // as its start. It stays the cover and joins that story.
+        $cover = array_find($this->pages, fn(Page $p) => $p->kind === 'cover');
+        $read = $cover !== null ? ($this->reads[$cover->index] ?? null) : null;
+        $next = $this->items[0] ?? null;
+        if ($read !== null && $read->startsStory && $next !== null && $next->index === $cover->index + 1
+            && $next->kind === 'story' && !(($this->reads[$next->index] ?? null)?->startsStory)) {
+            $code = $next->story !== null ? $this->stories[$next->story]->seriesCode() : null;
+            if (in_array($this->readCode($read), [null, $code], true)) {
+                [$cover->story, $cover->group] = [$next->story, $next->group];
+                $notes[] = 'the cover is the first page of ' . ($code ?? 'the story after it');
             }
         }
         return ['groups' => $groups, 'flags' => $flags, 'notes' => $notes];

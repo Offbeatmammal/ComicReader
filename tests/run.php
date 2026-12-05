@@ -157,11 +157,43 @@ $zip->addFromString('p2.jpg', $jpeg(700, 1000, $leftArt));
 $zip->addFromString('p3.jpg', $jpeg(700, 1000, $rightArt));
 $zip->addFromString('p4.jpg', $jpeg(700, 1000, $leftArt)); // like the left half, but no spread before it
 $zip->close();
+// a spread with its halves around it (the spread between them), and one scanned only as halves with its middle between
+$crop = function (\GdImage $src, int $x, int $w, int $y = 0, ?int $h = null): string {
+    $h ??= imagesy($src) - $y;
+    $out = imagecreatetruecolor($w, $h);
+    imagecopy($out, $src, 0, 0, $x, $y, $w, $h);
+    ob_start();
+    imagejpeg($out);
+    return (string) ob_get_clean();
+};
+mt_srand(7);
+$art = imagecreatetruecolor(1400, 1000);
+for ($y = 0; $y < 1000; $y += 25) { // bands of ink running across the seam, with stripes for detail
+    imagefilledrectangle($art, 0, $y, 1399, $y + 24, imagecolorallocate($art, $g = mt_rand(0, 255), $g, (int) ($g / 2)));
+    imageline($art, mt_rand(0, 1399), $y, mt_rand(0, 1399), $y + 24, imagecolorallocate($art, 255 - $g, 255 - $g, 255 - $g));
+}
+$whole = $crop($art, 0, 1400);
+$zip = new \ZipArchive();
+$zip->open("$tmp/library/halves/Test Comics 004.cbz", \ZipArchive::CREATE);
+$zip->addFromString('p0.jpg', $jpeg(700, 1000, fn($im) => null));
+$zip->addFromString('p1.jpg', $crop($art, 0, 700));
+$zip->addFromString('p2.jpg', $crop($art, 500, 400, 250, 500)); // a smaller scan of the middle
+$zip->addFromString('p3.jpg', $crop($art, 700, 700));
+$zip->addFromString('p4.jpg', $jpeg(700, 1000, fn($im) => null));
+$zip->addFromString('p5.jpg', $crop($art, 0, 700));
+$zip->addFromString('p6.jpg', $whole);
+$zip->addFromString('p7.jpg', $crop($art, 700, 700));
+$zip->close();
 $halves = new Imprint('halves', 'Test Comics', 'Issue', "$tmp/library/halves", "$tmp/index/halves");
 (new Scanner($halves, new Archive(), new FakeReader([]), null, 'Prompt.'))->run();
 $h = json_decode((string) file_get_contents("$tmp/index/halves/issues/0003.json"), true);
 $check(array_map(fn(array $p) => $p['half_of'] ?? null, $h['pages']) === [null, null, 1, 1, null]
     && $h['pages'][2]['kind'] === $h['pages'][1]['kind'], 'a spread repeated as two pages: the halves ride with the spread');
+$h4 = json_decode((string) file_get_contents("$tmp/index/halves/issues/0004.json"), true);
+$check(array_map(fn(array $p) => $p['half_of'] ?? null, $h4['pages']) === [null, null, 1, 1, null, 6, null, 6]
+    && ($h4['pages'][1]['pair'] ?? null) === 3 && $h4['pages'][1]['spread'] === true,
+    'a spread scanned only as halves (its middle between) is joined; a spread between its own halves hides them: '
+    . json_encode(array_map(fn(array $p) => [$p['half_of'] ?? null, $p['pair'] ?? null], $h4['pages'])));
 
 // a fallback model is asked only about what the first one left: here the first sees no story starts at all
 $blind = new FakeJudge(['p01.jpg' => ['kind' => 'story'], 'p05.jpg' => ['kind' => 'story']], 'small');
@@ -211,6 +243,12 @@ $reads = [1 => new Answer('story', true, 'Jungle Girl'), 2 => new Answer('story'
     6 => new Answer('story')];
 $check($cut([]) === '0:1,2 1:3,4,5,6' && $cut($reads) === '1:1,2,3,4 0:5,6',
     'model reads re-cut an issue printed in another order: ' . $cut($reads));
+// a front cover that is also its story's first page: read as a story start, with the next page not read as one
+$coverCut = (new Scan\Segmenter($cutPages, $expected, 1, [0 => new Answer('cover', true)]))->segment();
+$joined = $cutPages[0]->kind === 'cover' && $cutPages[0]->group !== null && $cutPages[0]->group === $cutPages[1]->group;
+(new Scan\Segmenter($cutPages, $expected, 1, [0 => new Answer('cover', true), 1 => new Answer('story', true)]))->segment();
+$check($joined && preg_grep('/^the cover is the first page of /', $coverCut['notes']) && $cutPages[0]->group === null,
+    'a cover read as a story start joins the story after it, unless that story\'s first page reads as its start');
 // a panel story ('panel_stories') gives up whatever run the cut gave it (unflagged): it goes on the first free page it may go on
 $panelExpected = [...$expected, new Story('Robot Life', 'Oil Change', pages: 1)];
 $letters = new Scan\Page(7, 'p07.jpg', 700, 1000, false, array_map(fn(int $k) => new Word('letters', $k / 400, 0.5, 90), range(1, 300)));
@@ -307,6 +345,48 @@ $check($second['imported'] === 2 && $after['kind'] === 'ad' && $after['episode_i
 $issueOne = (int) Db::one($pdo, "SELECT i.id FROM issue i JOIN imprint m ON m.id = i.imprint_id WHERE m.code = 'anthology' AND number = 1")['id'];
 $compare = Review::compare($lib->issue($issueOne), $lib->issuePages($issueOne));
 $check($compare[0]['expected'] === 3.0 && $compare[0]['actual'] === 2, 'Check pages compares pages with the contents list');
+// a cover that is also its story's first page (index: kind cover with a series) joins that story's episode
+$coverSrc = glob("$tmp/index/*/issues/0001.json")[0];
+$j = json_decode((string) file_get_contents($coverSrc), true);
+$next = $j['pages'][1];
+$j['pages'][0] = array_merge($j['pages'][0], ['kind' => 'cover'], array_intersect_key($next, array_flip(['series_code', 'series', 'arc', 'episode', 'group'])));
+file_put_contents("$tmp/cover.json", json_encode($j));
+$imprintOne = (int) Db::one($pdo, 'SELECT imprint_id FROM issue WHERE id = ?', [$issueOne])['imprint_id'];
+$importer->importIssue($imprintOne, "$tmp/cover.json");
+$eps = Db::all($pdo, 'SELECT p.pos, p.kind, ep.episode_id FROM page p LEFT JOIN episode_page ep ON ep.page_id = p.id
+    WHERE p.issue_id = ? AND p.pos IN (0, 1) ORDER BY p.pos', [$issueOne]);
+$check($eps[0]['kind'] === 'cover' && $eps[0]['episode_id'] !== null && $eps[0]['episode_id'] === $eps[1]['episode_id'],
+    'a cover with a story is imported as the cover and the first page of that story');
+$pdo->exec("UPDATE issue SET src_hash = NULL WHERE id = $issueOne");
+$importer->importIssue($imprintOne, $coverSrc);
+// a spread the scanner found scanned only as halves (index "pair"): the left page shows both, the right one is hidden
+$j = json_decode((string) file_get_contents($coverSrc), true);
+$j['pages'][1] += ['pair' => 3];
+$j['pages'][1]['spread'] = true;
+$j['pages'][2]['half_of'] = $j['pages'][3]['half_of'] = 1;
+file_put_contents("$tmp/pair.json", json_encode($j));
+$pdo->exec("UPDATE issue SET src_hash = NULL WHERE id = $issueOne");
+$importer->importIssue($imprintOne, "$tmp/pair.json");
+$pdo->exec("UPDATE issue SET src_hash = NULL WHERE id = $issueOne");
+$importer->importIssue($imprintOne, "$tmp/pair.json"); // again: the joined width must not grow
+$pp = Db::all($pdo, 'SELECT pos, w, spread, pair_with, hidden, id FROM page WHERE issue_id = ? AND pos IN (1, 2, 3) ORDER BY pos', [$issueOne]);
+$check((int) $pp[0]['pair_with'] === (int) $pp[2]['id'] && (int) $pp[0]['spread'] === 1 && (int) $pp[0]['w'] === 2 * (int) $pp[2]['w']
+    && (int) $pp[1]['hidden'] === 1 && (int) $pp[2]['hidden'] === 1, 'a split spread the scanner found is joined on import, once');
+$pdo->exec("UPDATE page SET pair_with = NULL, hidden = 0, spread = 0, w = {$pp[2]['w']} WHERE issue_id = $issueOne");
+$pdo->exec("UPDATE issue SET src_hash = NULL WHERE id = $issueOne");
+$importer->importIssue($imprintOne, $coverSrc);
+// a page scanned out of order (prog 278: a story's first page filed last) reads where it is put; pos keeps the scan order
+$order = fn(int $issue) => array_map(fn(array $p) => (int) $p['pos'], $lib->issuePages($issueOne));
+$before = $order($issueOne);
+$lastPage = Db::one($pdo, 'SELECT id, pos FROM page WHERE issue_id = ? AND hidden = 0 ORDER BY pos DESC LIMIT 1', [$issueOne]);
+$placeLog = (new Editor($pdo))->apply('place', [(int) $lastPage['id']], ['after' => 2], null);
+$moved = $order($issueOne);
+$bad = false;
+try { (new Editor($pdo))->apply('place', [(int) $lastPage['id']], ['after' => (int) $lastPage['pos'] + 1], null); } catch (\InvalidArgumentException) { $bad = true; }
+(new Editor($pdo))->undo($placeLog);
+$check(array_slice($moved, 0, 3) === [$before[0], $before[1], (int) $lastPage['pos']] && count($moved) === count($before)
+    && $bad && $order($issueOne) === $before, 'a page moved after page 2 reads third, keeps its scan position, and undoes ('
+    . json_encode(array_slice($moved, 0, 4)) . ')');
 // Second look: a verified issue whose story page now looks like an advert marked nearby goes back to the queue,
 // until it is verified again
 (new Editor($pdo))->verify([$issueOne], null);
@@ -455,6 +535,24 @@ $pdo->prepare('INSERT INTO page_alt (page_id, alt_id, score) VALUES (?, ?, 1)')-
 $check(str_contains($html, "<img id=\"page\" src=\"/img/page/$copy?") && str_contains($html, "\"alt\":{\"id\":$copy,")
     && str_contains($html, 'id="originals"'), 'a page with a sharper copy elsewhere shows that copy, with a switch back to the original');
 $pdo->exec('DELETE FROM page_alt');
+// two halves of a spread scanned apart read as one spread: the left page shows both, the right one is hidden
+[$half1, $half2] = Db::all($pdo, 'SELECT id, w FROM page WHERE issue_id = (SELECT issue_id FROM page WHERE id = ?) ORDER BY pos LIMIT 2 OFFSET 1', [$pageId]);
+$pairLog = (new Editor($pdo))->apply('pair', [(int) $half2['id'], (int) $half1['id']], [], null);
+$joined = Db::one($pdo, 'SELECT w, spread, pair_with FROM page WHERE id = ?', [$half1['id']]);
+[$s, , $img] = $http('GET', "/img/page/{$half1['id']}", [], $reader);
+$size = getimagesizefromstring($img);
+$check($s === 200 && $size !== false && $size[0] === 2 * $size[1] * 700 / 1000 && (int) $joined['spread'] === 1
+    && (int) $joined['pair_with'] === (int) $half2['id'] && (int) $joined['w'] === 2 * (int) $half1['w']
+    && (int) Db::one($pdo, 'SELECT hidden FROM page WHERE id = ?', [$half2['id']])['hidden'] === 1,
+    'two pages joined as a spread read as one wide page, the right half hidden (' . json_encode($size ? [$size[0], $size[1]] : null) . ')');
+$split = (new Editor($pdo))->apply('unpair', [(int) $half2['id']], [], null);
+$apart = Db::all($pdo, 'SELECT w, spread, pair_with, hidden FROM page WHERE id IN (?, ?) ORDER BY pos', [$half1['id'], $half2['id']]);
+(new Editor($pdo))->undo($split);
+$back = Db::one($pdo, 'SELECT pair_with FROM page WHERE id = ?', [$half1['id']])['pair_with'];
+(new Editor($pdo))->undo($pairLog);
+$check((int) $apart[0]['w'] === (int) $half1['w'] && $apart[0]['pair_with'] === null && (int) $apart[1]['hidden'] === 0
+    && (int) $back === (int) $half2['id'] && Db::one($pdo, 'SELECT pair_with FROM page WHERE id = ?', [$half1['id']])['pair_with'] === null,
+    'splitting a joined spread (from either half) gives two pages again, and both edits undo');
 $csrf = $csrfOf($http('GET', '/account', [], $reader)[2]);
 $http('POST', '/bookmark', ['csrf' => $csrf, 'base' => "/read/arc/$arcId/", 'title' => 'The Lost Moon', 'page' => 2, 'total' => 3,
     'label' => 'Issue 1 · Ep 1'], $reader);
@@ -527,6 +625,8 @@ $check(Review::flagPages('weak boundaries at pages 3-5', []) === [3, 4, 5] && Re
         ['pos' => 4, 'series_code' => 'OTHER', 'hidden' => 0]]) === [1]
     && Review::flagPages('missing DREDD', []) === [],
     'a flag names the pages its Tick link selects');
+$check(minutes(1) === '1 minute' && minutes(12) === '12 minutes' && minutes(90) === '1.5 hours' && minutes(120) === '2 hours',
+    'times read the same everywhere: 1 minute, 12 minutes, 1.5 hours');
 $check(Review::kindOf(IssueList::FLAG) === 'listed' && Review::inGroup('minor', ['listed', 'weak'])
     && Review::describe(IssueList::FLAG) === 'story names read from the issue’s own contents page: check them',
     'a story list read from the page is a minor flag');

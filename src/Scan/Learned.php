@@ -191,14 +191,19 @@ final class Learned
             return null;
         }
         $w = imagesx($img);
-        $x = $part === null ? 0 : $part * intdiv($w, 2);
-        $small = imagecreatetruecolor(24, 32);
-        imagecopyresampled($small, $img, 0, 0, $x, 0, 24, 32, $part === null ? $w : intdiv($w, 2), imagesy($img));
+        return self::greyOf($img, $part === null ? 0 : $part * intdiv($w, 2), 0, $part === null ? $w : intdiv($w, 2), imagesy($img), 24, 32);
+    }
+
+    /** A stretch of an image as grey values, $cols x $rows. @return list<int> row by row */
+    public static function greyOf(\GdImage $img, int $x, int $y, int $w, int $h, int $cols, int $rows): array
+    {
+        $small = imagecreatetruecolor($cols, $rows);
+        imagecopyresampled($small, $img, 0, 0, $x, $y, $cols, $rows, $w, $h);
         $out = [];
-        for ($y = 0; $y < 32; $y++) {
-            for ($x = 0; $x < 24; $x++) {
-                $c = imagecolorat($small, $x, $y);
-                $out[] = (int) (0.299 * ($c >> 16 & 255) + 0.587 * ($c >> 8 & 255) + 0.114 * ($c & 255));
+        for ($r = 0; $r < $rows; $r++) {
+            for ($c = 0; $c < $cols; $c++) {
+                $v = imagecolorat($small, $c, $r);
+                $out[] = (int) (0.299 * ($v >> 16 & 255) + 0.587 * ($v >> 8 & 255) + 0.114 * ($v & 255));
             }
         }
         return $out;

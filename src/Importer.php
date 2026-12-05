@@ -192,7 +192,8 @@ final class Importer
         }
         // A spread scanned again as its two halves (index "half_of"): the halves are hidden from reading, manual or not,
         // since hiding is about the page, not its story. "Show again" on a half lasts only until the issue re-imports.
-        $update = $this->stmt('page_upd', 'UPDATE page SET pos = ?, w = ?, h = ?, spread = ?, thumb = ?, missing = 0,
+        $update = $this->stmt('page_upd', 'UPDATE page SET pos = ?, w = CASE WHEN pair_with IS NULL THEN ? ELSE w END, h = ?,
+                spread = CASE WHEN pair_with IS NULL THEN ? ELSE spread END, thumb = ?, missing = 0,
                 hidden = MAX(hidden, ?),
                 kind = CASE WHEN source = \'manual\' THEN kind ELSE ? END,
                 source = CASE WHEN source = \'manual\' THEN source ELSE ? END
@@ -214,6 +215,18 @@ final class Importer
             } else {
                 $insert->execute([$issueId, $p['name'], ...array_slice($common, 0, 4), $half, $kind, $p['thumb'] ?? null, $source]);
                 $ids[$p['name']] = ['id' => (int) $this->pdo->lastInsertId(), 'manual' => false];
+            }
+        }
+        // A spread scanned only as two halves (index "pair": the right half's i): the left page shows both, as wide as
+        // both at its height (Editor::pair does the same by hand). Hand edits win: a manual page keeps what a person set.
+        // shortcut: a pair the scanner no longer finds stays joined until "Split the spread"; unjoin here if that matters.
+        $name = array_column($pages, 'name', 'i');
+        foreach ($pages as $p) {
+            $right = isset($p['pair']) ? ($ids[$name[$p['pair']] ?? ''] ?? null) : null;
+            if ($right !== null && !$ids[$p['name']]['manual']) {
+                $this->stmt('pair', 'UPDATE page SET pair_with = ?, spread = 1,
+                        w = w + COALESCE((SELECT CAST(ROUND(r.w * 1.0 * page.h / r.h) AS INTEGER) FROM page r WHERE r.id = ? AND r.h > 0), 0)
+                    WHERE id = ? AND pair_with IS NULL')->execute([$right['id'], $right['id'], $ids[$p['name']]['id']]);
             }
         }
         // An archive that gained pages (a better copy replaced it) is checked again: its new pages nobody has seen.
@@ -246,7 +259,9 @@ final class Importer
 
         foreach ($pages as $p) {
             $ref = $pageIds[$p['name']];
-            if ($ref['manual'] || ($p['kind'] ?? '') !== PageKind::Story->value || $p['group'] === null) {
+            // a cover can also be its story's first page (index: kind cover with a series)
+            $kind = $p['kind'] ?? '';
+            if ($ref['manual'] || $kind !== PageKind::Story->value && $kind !== PageKind::Cover->value || $p['group'] === null) {
                 continue;
             }
             if (($p['series_code'] ?? null) === null && ($p['series'] ?? null) === null) {

@@ -153,7 +153,7 @@ final class AltPages
             FROM episode e JOIN episode_page ep ON ep.episode_id = e.id JOIN page p ON p.id = ep.page_id
             JOIN issue i ON i.id = e.issue_id JOIN imprint m ON m.id = i.imprint_id
             WHERE e.arc_id = ? AND p.hidden = 0 AND p.missing = 0 AND p.spread = 0 AND i.missing = 0
-            ORDER BY i.seq, ep.ord", [$arcId]);
+            ORDER BY i.seq, e.number, p.at", [$arcId]);
     }
 
     /** The page's thumbnail as 24x32 grey levels, histogram-equalised (a yellowed newsprint scan and a clean

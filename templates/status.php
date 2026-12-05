@@ -1,4 +1,4 @@
-<?php use function ComicReader\h; $li = $status['last_import']; ?>
+<?php use function ComicReader\h; use function ComicReader\minutes; $li = $status['last_import']; ?>
 <h1>Status</h1>
 <?php $when = fn(int $t): string => '<time datetime="' . date('c', $t) . '">' . h(date('j M H:i', $t)) . '</time>'; ?>
 
@@ -14,7 +14,7 @@
         <p><?php if ($live): $name = array_key_first($live); $p = $live[$name]; ?>
           Now: <?= h($name) ?>, <?= h($p['stage']) ?><?= $p['total'] ? ' ' . min($p['done'] + 1, $p['total']) . ' of ' . $p['total'] : '' ?>.
         <?php endif ?>
-        Last activity <?= $when($last) ?> (<?= ($m = intdiv(time() - $last, 60)) ? "$m min ago" : 'just now' ?>).
+        Last activity <?= $when($last) ?> (<?= ($m = intdiv(time() - $last, 60)) ? minutes($m) . ' ago' : 'just now' ?>).
       <?php endif ?></p>
   <?php else: ?>
     <p>The scheduled job has not run yet.</p>
@@ -34,12 +34,12 @@
       $stale = $p['stage'] !== 'finished' && time() - $p['updated'] > 2700; ?>
     <h3><?= h($name) ?></h3>
     <?php if ($p['stage'] === 'finished'): ?>
-      <p>Last scan finished <?= $when($p['updated']) ?><?php if (isset($p['review'])): $flagged = $p['review'] . ' issues flagged for review'; ?>, <?= $canEdit && isset($codes[$name])
+      <p>Last scan finished <?= $when($p['updated']) ?><?php if (isset($codes[$name])): $q = $queued[$codes[$name]] ?? 0; $flagged = $q . ($q === 1 ? ' issue' : ' issues') . ' flagged for review'; ?>, <?= $canEdit && isset($codes[$name])
         ? '<a href="/review?' . h(http_build_query(['i' => $codes[$name]])) . '">' . $flagged . '</a>' : $flagged ?><?php endif ?>.</p>
     <?php else: ?>
       <p><?= h(ucfirst($p['stage'])) ?><?= $p['total'] ? ": {$p['done']} of {$p['total']}" : '…' ?>
         <?php if ($p['total']): ?><progress max="<?= $p['total'] ?>" value="<?= $p['done'] ?>"></progress><?php endif ?>
-        <?= $p['minutes_left'] ? 'about ' . ($p['minutes_left'] >= 90 ? round($p['minutes_left'] / 60, 1) . ' hours' : $p['minutes_left'] . ' minutes') . ' left.' : '' ?>
+        <?= $p['minutes_left'] ? 'about ' . minutes((int) $p['minutes_left']) . ' left.' : '' ?>
         <?= !empty($p['errors']) ? $p['errors'] . ' unreadable.' : '' ?></p>
       <p>Started <?= $when($p['started']) ?>, last update <?= $when($p['updated']) ?>.
         <?php if ($stale): ?><strong>No issue finished for <?= intdiv(time() - $p['updated'], 60) ?> minutes: the scan may have stopped.</strong><?php endif ?></p>

@@ -55,7 +55,7 @@ Every page is read by Tesseract and measured (`src/Scan/Features.php`):
 - **Repeated spreads:** a two-page spread also scanned as its two halves, just before or after it. The halves go
   with the spread's story, don't count towards its length, and are hidden from reading.
 
-An issue reads from the first page marked as the cover, even when the archive has it last.
+An issue reads from the first page marked as the cover, even when the archive has it last. Some comics open a story on the front cover (its first panels, with the story's logo): when the model reads the cover as a story start, naming the story after it or none, and that story's next page is not read as its start, the cover joins that story and stays the cover. Moving a front cover into a story on the site does the same.
 
 For an anthology (`'stories' => 'many'`), `src/Scan/Segmenter.php` then tries every way of cutting the issue into
 runs of pages and keeps the one that best fits the evidence and, when there is one, the contents list: its stories,
@@ -79,6 +79,7 @@ Anything doubtful becomes a **flag**, and an issue with flags goes to the review
 | `no contents list` | The imprint has a contents source, but it knew nothing about this issue |
 | `page 7 read as ad, kept in a story` | The model read the page differently from the cut (also `read as story, left out`, `read as the start of CODE`, `read as more of the story before it`) |
 | `second look: page 7 looks like the advert on page 30 of issue 214` | A page a person kept in a story looks just like an advert marked in a nearby issue: the issue goes back to the queue, even if verified, until it is verified again |
+| `second look: page 0, the cover, looks like the first page of JUDGEDREDD` | A verified issue's cover, kept out of every story, was read since as the first page of the story after it: move it into that story (it stays the cover), or verify again |
 
 ## The second pass
 

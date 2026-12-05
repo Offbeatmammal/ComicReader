@@ -57,11 +57,12 @@ final readonly class Images
     /** The page at a width, from {data}/cache, extracted and stored there first if missing. */
     private function cached(array $page, ?int $width, string $bucket): string
     {
-        $tag = sprintf('%d-%s-%s-%s', $page['id'], $width ?? 'o', $page['issue_size'], $page['issue_mtime']);
+        $tag = sprintf('%d-%s-%s-%s', $page['id'], $width ?? 'o', $page['issue_size'], $page['issue_mtime'])
+            . (isset($page['pair_entry']) ? '-j' . $page['pair_with'] : '');
         $dir = "{$this->config->data}/cache/$bucket";
         $cached = glob("$dir/$tag.*")[0] ?? null;
         if ($cached === null) {
-            [$bytes, $type] = $this->render($this->extract($page), $width);
+            [$bytes, $type] = $this->render(isset($page['pair_entry']) ? $this->joined($page) : $this->extract($page), $width);
             $cached = "$dir/$tag." . self::extension($type);
             $this->writeAtomic($cached, $bytes);
         } else {
@@ -108,6 +109,25 @@ final readonly class Images
             throw new NotFound("Entry not found: {$page['entry']}");
         }
         return $bytes;
+    }
+
+    /** A spread scanned as two halves (Editor::pair): both side by side, the right one scaled to the left's height. */
+    private function joined(array $page): string
+    {
+        $left = $this->extract($page);
+        $l = @imagecreatefromstring($left);
+        $r = @imagecreatefromstring($this->extract(['entry' => $page['pair_entry']] + $page));
+        if ($l === false || $r === false) {
+            return $left; // a half GD can't read: the left half alone beats no page
+        }
+        [$lw, $lh] = [imagesx($l), imagesy($l)];
+        $r = imagescale($r, max(1, (int) round(imagesx($r) * $lh / imagesy($r))), $lh) ?: $r;
+        $out = imagecreatetruecolor($lw + imagesx($r), $lh);
+        imagecopy($out, $l, 0, 0, 0, 0, $lw, $lh);
+        imagecopy($out, $r, $lw, 0, 0, 0, imagesx($r), $lh);
+        ob_start();
+        imagejpeg($out, null, 90);
+        return (string) ob_get_clean();
     }
 
     /** @return array{0: string, 1: string} bytes and MIME type; original bytes unless a smaller width is asked for */

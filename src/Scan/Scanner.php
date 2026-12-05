@@ -325,25 +325,83 @@ final class Scanner
     }
 
     /**
-     * A spread scanned again as its two halves, just after it or just before: compared on the thumbnails, a true
-     * half differs from its side of the spread by 0-15 (of 255) at 24x32 grey, any other page by 40 or more.
+     * A spread scanned again as its two halves, just after it, just before or around it: compared on the thumbnails at
+     * 24x32 grey, each half against the stretch of the spread its own shape covers, wherever across the spread it fits
+     * best (halves are often scanned a little wider than half, and lighter). A true half differs by 0-21 (of 255), any
+     * other page by 26 or more. Then a spread scanned only as its halves, with a smaller scan of its middle between them:
+     * the left half gets $pair, and the right half and the middle become halves of it.
      * @param list<Page> $pages
      */
     private function markHalves(int $number, array $pages): void
     {
-        $grey = fn(int $i, ?int $part = null): ?array => Learned::grey($this->thumbPath($number, $i), $part);
-        $near = fn(?array $a, ?array $b): bool => $a !== null && $b !== null && Learned::diff($a, $b) < 16;
+        $img = fn(int $i): \GdImage|false => @imagecreatefromjpeg($this->thumbPath($number, $i));
+        $fit = function (\GdImage $s, \GdImage $h): array { // [difference, x] of half $h at its best place across $s
+            [$w, $ht] = [imagesx($s), imagesy($s)];
+            $cw = min($w, max(1, (int) round($ht * imagesx($h) / imagesy($h))));
+            $half = Learned::greyOf($h, 0, 0, imagesx($h), imagesy($h), 24, 32);
+            $best = [255.0, 0];
+            for ($x = 0; $x + $cw <= $w; $x += 4) {
+                $best = min($best, [Learned::diff(Learned::greyOf($s, $x, 0, $cw, $ht, 24, 32), $half), $x]);
+            }
+            return $best;
+        };
         foreach ($pages as $i => $p) {
-            if (!$p->spread || $p->halfOf !== null) {
+            if (!$p->spread || $p->halfOf !== null || ($s = $img($i)) === false) {
                 continue;
             }
-            foreach ([[$i + 1, $i + 2], [$i - 2, $i - 1]] as [$a, $b]) {
+            foreach ([[$i + 1, $i + 2], [$i - 2, $i - 1], [$i - 1, $i + 1]] as [$a, $b]) {
                 if (isset($pages[$a], $pages[$b]) && !$pages[$a]->spread && !$pages[$b]->spread
                     && $pages[$a]->halfOf === null && $pages[$b]->halfOf === null
-                    && $near($grey($i, 0), $grey($a)) && $near($grey($i, 1), $grey($b))) {
-                    $pages[$a]->halfOf = $pages[$b]->halfOf = $i;
-                    break;
+                    && ($ia = $img($a)) !== false && ($ib = $img($b)) !== false) {
+                    [[$da, $xa], [$db, $xb]] = [$fit($s, $ia), $fit($s, $ib)];
+                    if ($da < self::HALF_DIFF && $db < self::HALF_DIFF && $xa < $xb) {
+                        $pages[$a]->halfOf = $pages[$b]->halfOf = $i;
+                        break;
+                    }
                 }
+            }
+        }
+        $this->markSplitSpreads($number, $pages);
+    }
+
+    private const int HALF_DIFF = 22;
+
+    /**
+     * A spread scanned only as its two halves, a smaller scan of its middle between them: the halves' facing edges carry
+     * ink to the edge and line up, in their row profiles (correlation >= 0.8 at 80 rows) and their fine detail (>= 0.5
+     * at 160 rows). Edges alone match on many ordinary pages (gutters and bleeds line up); the middle scan makes it sure.
+     * @param list<Page> $pages
+     */
+    private function markSplitSpreads(int $number, array $pages): void
+    {
+        $edge = function (int $i, bool $right, int $rows) use ($number): ?array {
+            $img = @imagecreatefromjpeg($this->thumbPath($number, $i));
+            if ($img === false) {
+                return null;
+            }
+            $g = Learned::greyOf($img, $right ? imagesx($img) - 2 : 0, 0, 2, imagesy($img), 1, $rows);
+            return array_map('floatval', $g);
+        };
+        $sd = fn(array $a): float => sqrt(array_sum(array_map(fn(float $v) => ($v - array_sum($a) / count($a)) ** 2, $a)) / count($a));
+        $corr = function (array $a, array $b) use ($sd): float {
+            [$ma, $mb, $sa, $sb] = [array_sum($a) / count($a), array_sum($b) / count($b), $sd($a), $sd($b)];
+            return $sa == 0 || $sb == 0 ? 0.0 : array_sum(array_map(fn(float $x, float $y) => ($x - $ma) * ($y - $mb), $a, $b)) / count($a) / $sa / $sb;
+        };
+        $steps = fn(array $a): array => array_map(fn(float $x, float $y) => $y - $x, array_slice($a, 0, -1), array_slice($a, 1));
+        $area = fn(Page $p): int => $p->width * $p->height;
+        for ($a = 0; $a + 2 < count($pages); $a++) {
+            [$l, $m, $r] = [$pages[$a], $pages[$a + 1], $pages[$a + 2]];
+            if ($l->spread || $m->spread || $r->spread || $l->halfOf !== null || $m->halfOf !== null || $r->halfOf !== null
+                || !$area($l) || $area($m) >= 0.6 * $area($l) || abs($area($r) - $area($l)) > 0.1 * $area($l)) {
+                continue;
+            }
+            [$ra, $lb] = [$edge($a, true, 80), $edge($a + 2, false, 80)];
+            if ($ra === null || $lb === null || $sd($ra) < 40 || $sd($lb) < 40 || $corr($ra, $lb) < 0.8) {
+                continue;
+            }
+            if ($corr($steps($edge($a, true, 160)), $steps($edge($a + 2, false, 160))) >= 0.5) {
+                $l->pair = $a + 2;
+                $m->halfOf = $r->halfOf = $a;
             }
         }
     }
@@ -373,19 +431,21 @@ final class Scanner
     /** @param list<Story> $expected */
     private function pageRow(Page $p, array $expected, array $groups): array
     {
-        $group = $p->kind === 'story' && $p->group !== null ? $groups[$p->group] : null;
+        $joins = $p->kind === 'story' || $p->kind === 'cover'; // a cover can also be its story's first page
+        $group = $joins && $p->group !== null ? $groups[$p->group] : null;
         $story = $p->story !== null ? $expected[$p->story] : null;
         $named = $group !== null && $story === null && isset($group['series']);
         return [
             'i' => $p->index, 'name' => $p->name, 'thumb' => sprintf('%03d.jpg', $p->index),
-            'w' => $p->width, 'h' => $p->height, 'spread' => $p->spread, 'kind' => $p->kind ?? 'nonstory',
+            'w' => $p->width, 'h' => $p->height, 'spread' => $p->spread || $p->pair !== null, 'kind' => $p->kind ?? 'nonstory',
             'series_code' => $story?->seriesCode() ?? ($named ? Story::codeFor($group['series']) : null),
             'series' => $story?->series ?? ($named ? $group['series'] : null),
             'arc' => $story?->title ?? ($named ? $group['title'] : null),
             'episode' => $group['episode'] ?? null,
-            'group' => $p->kind === 'story' ? $p->group : null,
+            'group' => $joins ? $p->group : null,
             'source' => $named && ($group['guess'] ?? false) ? 'guess' : 'auto',
         ] + ($p->halfOf !== null ? ['half_of' => $p->halfOf] : []) // the site hides it from reading
+            + ($p->pair !== null ? ['pair' => $p->pair] : []) // its right half: the site shows them side by side
           + ($p->tagImage ? ['markers' => ['scanner image']] : []) // and this, as a page like one people marked
           + ($p->seenAd !== null ? ['seen_ad' => $p->seenAd] : []); // the Importer's second look
     }

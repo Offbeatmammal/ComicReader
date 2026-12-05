@@ -195,7 +195,8 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
         if ($p['missing'] && $p['episode_id'] === null && $p['source'] !== 'manual') continue;
         $c = $p['episode_id'] === null ? null : ($colours[$p['episode_id']] ?? null);
         $unplaced = $p['series_name'] === null && $p['kind'] === 'story' && !$p['hidden']; // story, but in no story: to fix
-        $tag = $p['series_name'] ?? ($unplaced ? 'no story' : ($kindLabels[$p['kind']] ?? $p['kind']));
+        $tag = $p['series_name'] !== null && $p['kind'] === 'cover' ? $p['series_name'] . ' · cover'
+            : $p['series_name'] ?? ($unplaced ? 'no story' : ($kindLabels[$p['kind']] ?? $p['kind']));
         // the whole story name ("The Out: Book Two · Ep 3"): a tooltip here, the label in the touch viewer (magnify.js)
         $story = $p['series_name'] === null ? null : ComicReader\Library::storyName($p['series_name'], $p['arc_title'])
             . ($p['ep_no'] !== null ? ' · Ep ' . $p['ep_no'] : '');
@@ -223,6 +224,11 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
           <select name="action" class="bulk-action">
             <option value="assign" data-arm="Move the ticked pages to the chosen story (you can undo)">Move to a story</option>
             <option value="hide" data-arm="Hide the ticked pages from reading (you can undo)">Hide from reading</option>
+            <option value="place" data-arm="Move the ticked pages to read after the page you give (you can undo)">Move after page…</option>
+            <option value="pair" data-arm="Join the two ticked pages as one spread: they read side by side (you can undo)">Join as a spread</option>
+            <?php if (array_filter(array_column($pages, 'pair_with'))): ?>
+              <option value="unpair" data-arm="Split the ticked joined spread back into two pages (you can undo)">Split the spread</option>
+            <?php endif ?>
             <?php if (array_filter(array_column($pages, 'hidden'))): ?>
               <option value="show" data-arm="Show the ticked pages when reading again (you can undo)">Show again</option>
             <?php endif ?>
@@ -233,6 +239,7 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
             </optgroup>
           </select>
         </label>
+        <label data-show-for="place" hidden>After page <input type="number" name="after" min="0" max="<?= count($pages) ?>" inputmode="numeric" size="4"></label>
         <span class="move-to">
         <label>Story:
           <select name="arc_id" class="story-picker">

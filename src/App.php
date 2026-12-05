@@ -682,7 +682,7 @@ final readonly class App
                 $this->visible($arc['imprint_id']);
             }
             $editor = new Editor($this->pdo);
-            $log = $editor->apply($action, $ids, ['kind' => $kind, 'arc_id' => (int) ($arc['id'] ?? 0)]
+            $log = $editor->apply($action, $ids, ['kind' => $kind, 'arc_id' => (int) ($arc['id'] ?? 0), 'after' => (int) ($_POST['after'] ?? -1)]
                 + ($arc ? [] : $new), (int) $this->auth->user()['id']);
             if ($action === 'assign' && !$arc) { // a story named in the form: report the one the pages went to
                 $arc = $this->lib->arc($editor->arcOf($editor->pagesOf($log)[0]));
@@ -691,6 +691,9 @@ final readonly class App
             self::flash(match ($action) {
                 'hide' => "$what hidden: never shown when reading.",
                 'show' => "$what shown again.",
+                'pair' => 'Joined as one spread: the right half is hidden from reading.',
+                'place' => "$what moved: they now read after page " . (int) ($_POST['after'] ?? 0) . '.',
+                'unpair' => 'Spread split into its two pages again.',
                 'kind' => "$what taken out of the story.",
                 'assign' => "$what moved to " . Library::storyName($arc['series_name'], $arc['title']) . '.',
                 default => 'Done.',
@@ -1034,11 +1037,14 @@ final readonly class App
             $missingIndex[$imprint->name] = $this->unindexedFiles($imprint);
         }
         [$nightly, $scans] = $this->scanState();
+        $codeOf = array_column(Db::all($this->pdo, 'SELECT id, code FROM imprint'), 'code', 'id');
         return View::render('status', 'Status', [['Status', null]], [
             'running' => self::running($nightly, $scans),
             'status' => $this->lib->status(),
             'unindexed' => $missingIndex,
             'scans' => $scans,
+            // the live queue, as the Review page counts it: the scan's own count goes stale as issues are checked
+            'queued' => array_count_values(array_map(fn(array $r) => $codeOf[$r['imprint_id']], (new Review($this->pdo))->queue(null))),
             'codes' => array_column(array_map(fn($m) => ['n' => $m->name, 'c' => $m->code], $this->config->imprints), 'c', 'n'),
             'nightly' => $nightly,
             'scan_requested' => is_file($this->scanRequest()) ? filemtime($this->scanRequest()) : null,

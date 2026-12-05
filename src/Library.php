@@ -49,7 +49,7 @@ final readonly class Library
                 (SELECT ep.page_id FROM arc a3 JOIN episode e3 ON e3.arc_id = a3.id
                     JOIN issue i3 ON i3.id = e3.issue_id JOIN episode_page ep ON ep.episode_id = e3.id
                     JOIN page p3 ON p3.id = ep.page_id
-                    WHERE a3.series_id = s.id AND p3.hidden = 0 ORDER BY i3.seq, e3.number, ep.ord LIMIT 1) AS cover,
+                    WHERE a3.series_id = s.id AND p3.hidden = 0 ORDER BY i3.seq, e3.number, p3.at LIMIT 1) AS cover,
                 (SELECT group_concat(a4.title || ' ' || replace(replace(replace(replace(a4.creators, '[', ''), ']', ''), '\"', ''), ',', ' '), ' ')
                     FROM arc a4 WHERE a4.series_id = s.id) AS search
             FROM series s
@@ -127,7 +127,7 @@ final readonly class Library
                 WHERE e.arc_id = ? AND e.id = (SELECT e2.id FROM episode e2 JOIN issue i2 ON i2.id = e2.issue_id
                     WHERE e2.arc_id = ? ORDER BY i2.seq, e2.number LIMIT 1)
                     AND p.hidden = 0
-                ORDER BY ep.ord LIMIT 8', [$arc['id'], $arc['id']]);
+                ORDER BY p.at LIMIT 8', [$arc['id'], $arc['id']]);
         }
         return $arcs;
     }
@@ -155,7 +155,7 @@ final readonly class Library
                 e.id AS episode_id, e.number AS ep_no
             FROM episode e JOIN issue i ON i.id = e.issue_id
             JOIN episode_page ep ON ep.episode_id = e.id JOIN page p ON p.id = ep.page_id
-            WHERE e.arc_id = ? AND p.hidden = 0 ORDER BY i.seq, e.number, ep.ord LIMIT ? OFFSET ?', [$arcId, $limit, $offset]);
+            WHERE e.arc_id = ? AND p.hidden = 0 ORDER BY i.seq, e.number, p.at LIMIT ? OFFSET ?', [$arcId, $limit, $offset]);
     }
 
     /** One page of issues with their cover: the first page marked cover, else the first page of the scan. */
@@ -172,7 +172,7 @@ final readonly class Library
             JOIN episode_page ep ON ep.episode_id = e.id JOIN page p ON p.id = ep.page_id
             WHERE a.series_id = ? AND p.hidden = 0
             ORDER BY coalesce(CASE WHEN a.number_from >= 100000 THEN (a.number_from - 100000) * 10 + 5 ELSE a.number_from * 10 END, (SELECT MIN(i2.seq) FROM episode e2 JOIN issue i2 ON i2.id = e2.issue_id
-                WHERE e2.arc_id = a.id)), a.title, i.seq, e.number, ep.ord LIMIT ? OFFSET ?', [$seriesId, $limit, $offset]);
+                WHERE e2.arc_id = a.id)), a.title, i.seq, e.number, p.at LIMIT ? OFFSET ?', [$seriesId, $limit, $offset]);
     }
 
     /** Page n (1-based) of a read, as the reader numbers them, for a bookmark's thumbnail. */
@@ -184,7 +184,7 @@ final readonly class Library
             'series' => $this->seriesPages($id, 1, $offset)[0] ?? null,
             'issue' => Db::one($this->pdo, 'SELECT p.id, p.spread, p.w, p.h FROM page p WHERE p.issue_id = ? AND p.hidden = 0 AND p.missing = 0
                 ORDER BY p.id = (SELECT c.id FROM page c WHERE c.issue_id = p.issue_id AND c.kind = \'cover\' AND c.missing = 0
-                    ORDER BY c.pos LIMIT 1) DESC, p.pos LIMIT 1 OFFSET ?', [$id, $offset]), // issuePages() order
+                    ORDER BY c.pos LIMIT 1) DESC, p.at LIMIT 1 OFFSET ?', [$id, $offset]), // issuePages() order
             default => null,
         };
     }
@@ -254,7 +254,7 @@ final readonly class Library
             LEFT JOIN arc a ON a.id = e.arc_id LEFT JOIN series s ON s.id = a.series_id
             WHERE p.issue_id = ? AND (? OR p.hidden = 0)
             ORDER BY p.id = (SELECT c.id FROM page c WHERE c.issue_id = p.issue_id AND c.kind = \'cover\' AND c.missing = 0
-                ORDER BY c.pos LIMIT 1) DESC, p.pos', [$issueId, (int) $withHidden]);
+                ORDER BY c.pos LIMIT 1) DESC, p.at', [$issueId, (int) $withHidden]);
     }
 
     /** @return array<string, string> series code => name, to put names in scanner flags */
@@ -439,7 +439,7 @@ final readonly class Library
     public function page(int $id): ?array
     {
         return Db::one($this->pdo, 'SELECT p.*, i.number, i.imprint_id, i.file, i.size AS issue_size, i.mtime AS issue_mtime,
-                m.code AS imprint_code, m.number_label
+                m.code AS imprint_code, m.number_label, (SELECT q.entry FROM page q WHERE q.id = p.pair_with) AS pair_entry
             FROM page p JOIN issue i ON i.id = p.issue_id JOIN imprint m ON m.id = i.imprint_id WHERE p.id = ?', [$id]);
     }
 

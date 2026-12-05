@@ -205,6 +205,7 @@ const moveTo = document.querySelector('.move-to');
 function showAction() {
   const option = action.selectedOptions[0];
   if (moveTo) moveTo.hidden = action.value !== 'assign';
+  for (const el of document.querySelectorAll('[data-show-for]')) el.hidden = action.value !== el.dataset.showFor;
   if (apply && option?.dataset.arm) apply.dataset.arm = option.dataset.arm;
 }
 if (action) {

@@ -43,6 +43,12 @@ function span(int|string $from, int|string|null $to = null, string $label = ''):
 }
 
 /** "Issue 213", "Vol 3.12". */
+/** A time in words, the same everywhere: "1 minute", "12 minutes", from 90 minutes "1.5 hours". */
+function minutes(int $m): string
+{
+    return $m >= 90 ? round($m / 60, 1) . ' hours' : ($m === 1 ? '1 minute' : "$m minutes");
+}
+
 function issueName(string $label, int|string $number): string
 {
     return $label . ' ' . Numbering::format($label, $number);
