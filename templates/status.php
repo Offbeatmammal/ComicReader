@@ -34,7 +34,8 @@
       $stale = $p['stage'] !== 'finished' && time() - $p['updated'] > 2700; ?>
     <h3><?= h($name) ?></h3>
     <?php if ($p['stage'] === 'finished'): ?>
-      <p>Last scan finished <?= $when($p['updated']) ?><?= isset($p['review']) ? ', ' . $p['review'] . ' issues flagged for review' : '' ?>.</p>
+      <p>Last scan finished <?= $when($p['updated']) ?><?php if (isset($p['review'])): $flagged = $p['review'] . ' issues flagged for review'; ?>, <?= $canEdit && isset($codes[$name])
+        ? '<a href="/review?' . h(http_build_query(['i' => $codes[$name]])) . '">' . $flagged . '</a>' : $flagged ?><?php endif ?>.</p>
     <?php else: ?>
       <p><?= h(ucfirst($p['stage'])) ?><?= $p['total'] ? ": {$p['done']} of {$p['total']}" : '…' ?>
         <?php if ($p['total']): ?><progress max="<?= $p['total'] ?>" value="<?= $p['done'] ?>"></progress><?php endif ?>

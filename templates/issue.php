@@ -68,7 +68,7 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
 <div id="sheet-head"><?php /* edit.js swaps this and #sheet-pages in after an edit, instead of reloading */ ?>
 <p><code><?= h($issue['file']) ?></code> <span class="badge"><?= h(ComicReader\Review::statusLabel($issue['status'])) ?></span></p>
 
-<?php if ($review): $rq = ['f' => $review['group'], 'sort' => $review['sort']]; ?>
+<?php if ($review): $rq = ['f' => $review['group'], 'sort' => $review['sort'], 'i' => $review['only'] ?: null]; ?>
   <section class="review-panel" aria-labelledby="review-h">
     <h2 id="review-h">Review</h2>
     <table>
@@ -90,7 +90,7 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
       <form method="post" action="/review/verify" id="verify-form">
         <?= ComicReader\View::csrfField() ?>
         <input type="hidden" name="issue_ids[]" value="<?= $issue['id'] ?>">
-        <input type="hidden" name="f" value="<?= h($review['group']) ?>"><input type="hidden" name="sort" value="<?= h($review['sort']) ?>">
+        <input type="hidden" name="f" value="<?= h($review['group']) ?>"><input type="hidden" name="sort" value="<?= h($review['sort']) ?>"><input type="hidden" name="i" value="<?= h($review['only']) ?>">
         <?php if ($review['queued']): ?>
           <input type="hidden" name="next" value="1">
           <button type="submit" class="button primary">Mark verified &amp; next</button>

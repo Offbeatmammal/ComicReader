@@ -759,17 +759,20 @@ final readonly class App
     /** Flagged issues, grouped and worst first; clear groups in bulk or open one to review it. */
     private function review(): string
     {
-        [$group, $sort] = self::reviewParams();
-        $ids = $this->accounts->imprintIds($this->auth->user());
+        [$group, $sort, $only] = self::reviewParams();
+        $ids = $this->queueImprints($only);
         $review = new Review($this->pdo);
         $queue = $review->queue($ids, $group, $sort);
+        $byImprint = array_count_values(array_column($review->queue($this->accounts->imprintIds($this->auth->user())), 'imprint_id'));
         $pages = max(1, (int) ceil(count($queue) / self::REVIEW_PER_PAGE));
         $page = min($pages, max(1, (int) ($_GET['page'] ?? 1)));
         $rows = array_slice($queue, ($page - 1) * self::REVIEW_PER_PAGE, self::REVIEW_PER_PAGE);
         $_SESSION['review_list'] = $_SERVER['REQUEST_URI'] ?? '/review'; // Review links lead back here: same page and sort
         $issueIds = array_column($rows, 'id');
         return View::render('review', 'Review', [['Review', null]], [
-            'tab' => 'flagged', 'group' => $group, 'sort' => $sort, 'page' => $page, 'pages' => $pages,
+            'tab' => 'flagged', 'group' => $group, 'sort' => $sort, 'only' => $only, 'page' => $page, 'pages' => $pages,
+            'imprints' => array_filter(array_map(fn(array $m) => ['code' => $m['code'], 'name' => $m['name'],
+                'count' => $byImprint[(int) $m['id']] ?? 0], $this->lib->imprints()), fn(array $m) => $m['count'] || $m['code'] === $only),
             'total' => count($queue), 'counts' => $review->groupCounts($ids), 'rows' => $rows,
             'bars' => $review->bars($issueIds), 'covers' => $this->lib->covers($issueIds),
             'labels' => $this->lib->numberLabels(), 'names' => $this->lib->seriesNames(),
@@ -812,8 +815,8 @@ final readonly class App
     /** Verify one issue (and go to the next in the queue), or every issue in a queue group. */
     private function verify(): null
     {
-        [$group, $sort] = self::reviewParams($_POST);
-        $ids = $this->accounts->imprintIds($this->auth->user());
+        [$group, $sort, $only] = self::reviewParams($_POST);
+        $ids = $this->queueImprints($only);
         $review = new Review($this->pdo);
         $issueIds = isset($_POST['all'])
             ? array_column($review->queue($ids, $group, $sort), 'id')
@@ -825,8 +828,8 @@ final readonly class App
             }
             if (isset($_POST['next']) && count($issueIds) === 1) {
                 $next = $review->next($ids, $group, $sort, $issueIds[0]);
-                $to = $next === null ? self::reviewList($group, $sort)
-                    : "/issue/$next?" . http_build_query(['review' => 1, 'f' => $group, 'sort' => $sort]);
+                $to = $next === null ? self::reviewList($group, $sort, $only)
+                    : "/issue/$next?" . http_build_query(['review' => 1, 'f' => $group, 'sort' => $sort, 'i' => $only ?: null]);
             }
             $log = (new Editor($this->pdo))->verify($issueIds, (int) $this->auth->user()['id']);
             self::flash(count($issueIds) === 1 ? 'Marked verified.' : count($issueIds) . ' issues marked verified.', $log);
@@ -861,25 +864,37 @@ final readonly class App
             || !Accounts::canEdit($this->auth->user())) {
             return null;
         }
-        [$group, $sort] = self::reviewParams();
-        return ['queued' => $queued, 'group' => $group, 'sort' => $sort, 'list' => self::reviewList($group, $sort), 'compare' => Review::compare($issue, $pages),
-            'next' => (new Review($this->pdo))->next($this->accounts->imprintIds($this->auth->user()), $group, $sort, (int) $issue['id']),
+        [$group, $sort, $only] = self::reviewParams();
+        return ['queued' => $queued, 'group' => $group, 'sort' => $sort, 'only' => $only, 'list' => self::reviewList($group, $sort, $only), 'compare' => Review::compare($issue, $pages),
+            'next' => (new Review($this->pdo))->next($this->queueImprints($only), $group, $sort, (int) $issue['id']),
             'story' => ($arc = $this->lib->arc((int) ($_GET['story'] ?? 0))) && (int) $arc['imprint_id'] === (int) $issue['imprint_id']
                 ? ['id' => (int) $arc['id'], 'label' => Library::storyName($arc['series_name'], $arc['title'])] : null];
     }
 
     /** The queue list this editor last looked at (its page, group and sort), else the queue for this group and sort. */
-    private static function reviewList(string $group = 'all', string $sort = 'worst'): string
+    private static function reviewList(string $group = 'all', string $sort = 'worst', string $only = ''): string
     {
-        return self::back($_SESSION['review_list'] ?? '/review?' . http_build_query(['f' => $group, 'sort' => $sort]));
+        return self::back($_SESSION['review_list'] ?? '/review?' . http_build_query(['f' => $group, 'sort' => $sort, 'i' => $only ?: null]));
     }
 
-    /** @return array{0: string, 1: string} valid queue group and sort from a request */
+    /** @return array{0: string, 1: string, 2: string} valid queue group, sort and imprint code ('' = all) from a request */
     private static function reviewParams(?array $in = null): array
     {
         $in ??= $_GET;
         return [array_key_exists($in['f'] ?? '', Review::GROUPS) ? $in['f'] : 'all',
-            array_key_exists($in['sort'] ?? '', Review::SORTS) ? $in['sort'] : 'worst'];
+            array_key_exists($in['sort'] ?? '', Review::SORTS) ? $in['sort'] : 'worst',
+            is_string($in['i'] ?? null) && preg_match('/^[\w-]{1,40}$/', $in['i']) ? $in['i'] : ''];
+    }
+
+    /** @return list<int>|null the queue's imprints: those this account may see, narrowed to one by code ('' = all) */
+    private function queueImprints(string $only): ?array
+    {
+        $ids = $this->accounts->imprintIds($this->auth->user());
+        if ($only === '') {
+            return $ids;
+        }
+        $id = array_search($only, array_column($this->lib->imprints(), 'code', 'id'), true);
+        return $id === false || ($ids !== null && !in_array((int) $id, $ids, true)) ? [] : [(int) $id];
     }
 
     /** 404 unless the signed-in account may see this imprint (404, not 403: no hint that it exists). */
@@ -1002,6 +1017,7 @@ final readonly class App
             'status' => $this->lib->status(),
             'unindexed' => $missingIndex,
             'scans' => $scans,
+            'codes' => array_column(array_map(fn($m) => ['n' => $m->name, 'c' => $m->code], $this->config->imprints), 'c', 'n'),
             'nightly' => $nightly,
             'scan_requested' => is_file($this->scanRequest()) ? filemtime($this->scanRequest()) : null,
             'cache_bytes' => self::dirSize($this->config->data . '/cache'),

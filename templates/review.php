@@ -4,7 +4,7 @@ use ComicReader\Review;
 use function ComicReader\{h, issueName, thumb};
 
 $label = fn(int $imprintId) => $labels[$imprintId] ?? 'Issue';
-$q = fn(array $p) => h('?' . http_build_query(array_filter($p, fn($v) => $v !== null && $v !== '' && $v !== 1)));
+$q = fn(array $p) => h('?' . http_build_query(array_filter($p + ['i' => $only], fn($v) => $v !== null && $v !== '' && $v !== 1)));
 ?>
 <h1>Review</h1>
 <nav class="switch" aria-label="Review lists">
@@ -22,6 +22,14 @@ $q = fn(array $p) => h('?' . http_build_query(array_filter($p, fn($v) => $v !== 
       “next issue” line) confirmed where the story starts or ends. “Left out”: a page put in no story.</p>
     <p class="hint keys-hint">With a keyboard: <kbd>j</kbd> / <kbd>k</kbd> move between issues, <kbd>Enter</kbd> opens one, <kbd>v</kbd> twice marks it verified (offered only when every flag is minor).</p>
   </details>
+  <?php if (count($imprints) > 1 || $only !== ''): ?>
+    <nav class="chips" aria-label="Imprint">
+      <a href="/review<?= h('?' . http_build_query(array_filter(['f' => $group === 'all' ? null : $group, 'sort' => $sort === 'worst' ? null : $sort]))) ?>"<?= $only === '' ? ' aria-current="page"' : '' ?>>All imprints <span class="count"><?= array_sum(array_column($imprints, 'count')) ?></span></a>
+      <?php foreach ($imprints as $m): ?>
+        <a href="/review<?= $q(['f' => $group === 'all' ? null : $group, 'sort' => $sort === 'worst' ? null : $sort, 'i' => $m['code']]) ?>"<?= $only === $m['code'] ? ' aria-current="page"' : '' ?>><?= h($m['name']) ?> <span class="count"><?= $m['count'] ?></span></a>
+      <?php endforeach ?>
+    </nav>
+  <?php endif ?>
   <nav class="chips" aria-label="Filter">
     <?php foreach (Review::GROUPS as $g => $glabel): if (!$counts[$g] && $group !== $g) continue; // nothing to filter to ?>
       <a href="/review<?= $q(['f' => $g === 'all' ? null : $g, 'sort' => $sort === 'worst' ? null : $sort]) ?>"<?= $group === $g ? ' aria-current="page"' : '' ?>><?= h($glabel) ?> <span class="count"><?= $counts[$g] ?></span></a>
@@ -37,7 +45,7 @@ $q = fn(array $p) => h('?' . http_build_query(array_filter($p, fn($v) => $v !== 
   <?php if (in_array($group, ['weak', 'minor'], true) && $total > 0): // bulk verify only for the near-certain groups ?>
     <form method="post" action="/review/verify" class="bulk-verify">
       <?= ComicReader\View::csrfField() ?>
-      <input type="hidden" name="f" value="<?= h($group) ?>"><input type="hidden" name="sort" value="<?= h($sort) ?>">
+      <input type="hidden" name="f" value="<?= h($group) ?>"><input type="hidden" name="sort" value="<?= h($sort) ?>"><input type="hidden" name="i" value="<?= h($only) ?>">
       <input type="hidden" name="all" value="1"><input type="hidden" name="return" value="<?= h($_SERVER['REQUEST_URI'] ?? '/review') ?>">
       <button type="submit" data-arm="Mark all <?= $total ?> issues in “<?= h(Review::GROUPS[$group]) ?>” as verified. Check a few first (you can undo)">Mark all <?= $total ?> as verified</button>
     </form>
@@ -46,11 +54,11 @@ $q = fn(array $p) => h('?' . http_build_query(array_filter($p, fn($v) => $v !== 
   <ol class="queue">
     <?php foreach ($rows as $r): $name = issueName($label($r['imprint_id']), $r['number']); ?>
       <li>
-        <a class="queue-cover" href="/issue/<?= $r['id'] ?>?<?= h(http_build_query(['review' => 1, 'f' => $group, 'sort' => $sort])) ?>">
+        <a class="queue-cover" href="/issue/<?= $r['id'] ?>?<?= h(http_build_query(['review' => 1, 'f' => $group, 'sort' => $sort, 'i' => $only ?: null])) ?>">
           <?= isset($covers[$r['id']]) ? thumb($covers[$r['id']], "$name cover") : '' ?>
         </a>
         <div class="queue-body">
-          <a href="/issue/<?= $r['id'] ?>?<?= h(http_build_query(['review' => 1, 'f' => $group, 'sort' => $sort])) ?>"><strong><?= h($name) ?></strong></a>
+          <a href="/issue/<?= $r['id'] ?>?<?= h(http_build_query(['review' => 1, 'f' => $group, 'sort' => $sort, 'i' => $only ?: null])) ?>"><strong><?= h($name) ?></strong></a>
           <div class="bar" aria-hidden="true"><?php foreach ($bars[$r['id']] ?? [] as $seg): ?><span class="<?= $seg['c'] === null ? 'off' : 'ep-' . $seg['c'] ?><?= $seg['hidden'] ? ' hid' : '' ?><?= $seg['spread'] ? ' wide' : '' ?>"></span><?php endforeach ?></div>
           <ul class="flags"><?php foreach (array_unique($r['flags']) as $f): ?><li class="flag-<?= Review::kindOf($f) ?>"><?= h(Review::describe($f, $names)) ?></li><?php endforeach ?><?php if (isset($suggested[$r['id']])): ?><li class="flag-suggested">Story names suggested</li><?php endif ?></ul>
         </div>
@@ -63,7 +71,7 @@ $q = fn(array $p) => h('?' . http_build_query(array_filter($p, fn($v) => $v !== 
             <button type="submit" data-arm="Mark <?= h($name) ?> as verified (you can undo)">Looks right ✓</button>
           </form>
         <?php else: ?>
-          <a class="button queue-ok" href="/issue/<?= $r['id'] ?>?<?= h(http_build_query(['review' => 1, 'f' => $group, 'sort' => $sort])) ?>">Check pages ›</a>
+          <a class="button queue-ok" href="/issue/<?= $r['id'] ?>?<?= h(http_build_query(['review' => 1, 'f' => $group, 'sort' => $sort, 'i' => $only ?: null])) ?>">Check pages ›</a>
         <?php endif ?>
       </li>
     <?php endforeach ?>

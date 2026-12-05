@@ -438,6 +438,9 @@ $check(str_contains($http('GET', '/', [], $reader)[2], 'Issue 1 · Ep 1'), 'Cont
 [$s, , $html] = $http('GET', '/status', [], $boss);
 $check($s === 200 && str_contains($html, 'Test Comics'), 'the superuser sees the Status page');
 $check($http('GET', '/status', [], $reader)[0] === 404, 'readers do not');
+[$s, , $html] = $http('GET', '/review?i=anthology&sort=number', [], $boss);
+[, , $none] = $http('GET', '/review?i=nosuch', [], $boss);
+$check($s === 200 && str_contains($none, 'Nothing to review here.'), 'the review queue filters by imprint (an unknown one is empty)');
 $http('POST', '/status/scan', ['csrf' => $csrf], $reader);
 $check(!is_file("$tmp/scan-now"), 'readers cannot ask for a scan');
 $http('POST', '/status/scan', ['csrf' => $csrfOf($html)], $boss);
