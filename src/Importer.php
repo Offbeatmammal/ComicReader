@@ -180,6 +180,13 @@ final class Importer
         }
     }
 
+    /** Whether someone split this page's spread with "Split the spread" (an unpair edit not undone). */
+    private function splitByHand(int $pageId): bool
+    {
+        return (bool) Db::one($this->pdo, "SELECT 1 FROM edit_log WHERE action = 'unpair' AND undone = 0
+            AND EXISTS (SELECT 1 FROM json_each(edit_log.payload, '$.pages') WHERE json_extract(value, '$.id') = CAST(? AS INTEGER))", [$pageId]);
+    }
+
     /**
      * @param list<array<string, mixed>> $pages
      * @return array<string, array{id: int, manual: bool}> keyed by entry name
@@ -218,12 +225,14 @@ final class Importer
             }
         }
         // A spread scanned only as two halves (index "pair": the right half's i): the left page shows both, as wide as
-        // both at its height (Editor::pair does the same by hand). Hand edits win: a manual page keeps what a person set.
+        // both at its height (Editor::pair does the same by hand). Manual pages too, as with hiding halves: a page's shape
+        // is not its story, and a verified issue otherwise showed the left half alone (progs 170, 176). Only a spread a
+        // person split ("Split the spread", edit_log unpair) stays apart.
         // shortcut: a pair the scanner no longer finds stays joined until "Split the spread"; unjoin here if that matters.
         $name = array_column($pages, 'name', 'i');
         foreach ($pages as $p) {
             $right = isset($p['pair']) ? ($ids[$name[$p['pair']] ?? ''] ?? null) : null;
-            if ($right !== null && !$ids[$p['name']]['manual']) {
+            if ($right !== null && !$this->splitByHand($ids[$p['name']]['id'])) {
                 $this->stmt('pair', 'UPDATE page SET pair_with = ?, spread = 1,
                         w = w + COALESCE((SELECT CAST(ROUND(r.w * 1.0 * page.h / r.h) AS INTEGER) FROM page r WHERE r.id = ? AND r.h > 0), 0)
                     WHERE id = ? AND pair_with IS NULL')->execute([$right['id'], $right['id'], $ids[$p['name']]['id']]);

@@ -64,7 +64,13 @@ final class IssueList
         $keys = array_filter(array_map(self::letters(...), $headings));
         $caps = array_filter($page->words, fn(Word $w) => $w->text === mb_strtoupper($w->text));
         $text = self::letters(implode(' ', array_map(fn(Word $w) => $w->text, $caps)));
-        return $text !== '' && (bool) array_filter($keys, fn(string $k) => str_contains($text, $k));
+        if ($text !== '' && array_filter($keys, fn(string $k) => str_contains($text, $k))) {
+            return true;
+        }
+        // the heading is often lost to the art behind it: two "SERIES // TITLE" headings and a "created by" line are
+        // the page as surely
+        return count(array_filter($page->words, fn(Word $w) => $w->text === '//')) >= 2
+            && str_contains(implode(' ', array_map(fn(Word $w) => $w->text, $page->words)), ' created by ');
     }
 
     /**

@@ -243,6 +243,11 @@ $reads = [1 => new Answer('story', true, 'Jungle Girl'), 2 => new Answer('story'
     6 => new Answer('story')];
 $check($cut([]) === '0:1,2 1:3,4,5,6' && $cut($reads) === '1:1,2,3,4 0:5,6',
     'model reads re-cut an issue printed in another order: ' . $cut($reads));
+// trusted answers: a page read as an advert leaves its run, and the move is flagged minor
+$adCut = (new Scan\Segmenter($cutPages, $expected, 1, [4 => new Answer('ad')]))->segment();
+$check($cutPages[4]->kind !== 'story' && in_array("page 4 set from the model's read as an advert", $adCut['flags'], true)
+    && Review::kindOf($adCut['flags'][0]) === 'model' && Review::inGroup('minor', ['model']),
+    'a story page read as an advert leaves its story, flagged minor: ' . json_encode($adCut['flags']));
 // a front cover that is also its story's first page: read as a story start, with the next page not read as one
 $coverCut = (new Scan\Segmenter($cutPages, $expected, 1, [0 => new Answer('cover', true)]))->segment();
 $joined = $cutPages[0]->kind === 'cover' && $cutPages[0]->group !== null && $cutPages[0]->group === $cutPages[1]->group;
@@ -372,6 +377,17 @@ $importer->importIssue($imprintOne, "$tmp/pair.json"); // again: the joined widt
 $pp = Db::all($pdo, 'SELECT pos, w, spread, pair_with, hidden, id FROM page WHERE issue_id = ? AND pos IN (1, 2, 3) ORDER BY pos', [$issueOne]);
 $check((int) $pp[0]['pair_with'] === (int) $pp[2]['id'] && (int) $pp[0]['spread'] === 1 && (int) $pp[0]['w'] === 2 * (int) $pp[2]['w']
     && (int) $pp[1]['hidden'] === 1 && (int) $pp[2]['hidden'] === 1, 'a split spread the scanner found is joined on import, once');
+// hand-set (verified) pages are joined too, unless a person split that spread
+$pdo->exec("UPDATE page SET pair_with = NULL, spread = 0, w = {$pp[2]['w']}, source = 'manual' WHERE issue_id = $issueOne");
+$pdo->exec("UPDATE issue SET src_hash = NULL WHERE id = $issueOne");
+$importer->importIssue($imprintOne, "$tmp/pair.json");
+$manualJoined = (int) Db::one($pdo, 'SELECT pair_with FROM page WHERE id = ?', [$pp[0]['id']])['pair_with'] === (int) $pp[2]['id'];
+(new Editor($pdo))->apply('unpair', [(int) $pp[0]['id']], [], null);
+$pdo->exec("UPDATE issue SET src_hash = NULL WHERE id = $issueOne");
+$importer->importIssue($imprintOne, "$tmp/pair.json");
+$check($manualJoined && Db::one($pdo, 'SELECT pair_with FROM page WHERE id = ?', [$pp[0]['id']])['pair_with'] === null,
+    'a verified issue\'s split spread is joined on import too, but not one a person split');
+$pdo->exec("UPDATE page SET source = 'auto' WHERE issue_id = $issueOne");
 $pdo->exec("UPDATE page SET pair_with = NULL, hidden = 0, spread = 0, w = {$pp[2]['w']} WHERE issue_id = $issueOne");
 $pdo->exec("UPDATE issue SET src_hash = NULL WHERE id = $issueOne");
 $importer->importIssue($imprintOne, $coverSrc);
@@ -629,6 +645,11 @@ $listPage = $page(1, [$w('I', .05, .3), $w('N', .05, .32), $w('THIS', .05, .35),
 $got = IssueList::read([$cover, $listPage], IssueList::HEADINGS, ['Star Patrol']);
 $check(array_map(fn(Story $s) => "$s->series: $s->title", $got) === ['Star Patrol: The Lost Moon', 'Jungle Girl: River of Fire'],
     'an issue’s own contents page names its stories ("SERIES // TITLE", spaced-out heading)');
+$lostHead = $page(1, [$w('yA', .05, .3), ...array_slice($listPage->words, 4), $w('Star', .25, .1), $w('Patrol', .25, .15),
+    $w('created', .25, .2), $w('by', .25, .27), $w('Anon', .25, .3)]);
+$check(count(IssueList::read([$cover, $lostHead], IssueList::HEADINGS, ['Star Patrol'])) === 2
+    && IssueList::read([$cover, $page(1, array_slice($listPage->words, 4))], IssueList::HEADINGS, ['Star Patrol']) === [],
+    'a contents page whose heading the scan lost is still found by its "//" headings and a "created by" line');
 $namesOnly = $page(1, [$w('THIS', .03, .3), $w('WEEK', .03, .36), $w('STAR', .2, .55), $w('PATROL', .2, .62),
     $w('COVER', .3, .2), $w('ART', .3, .26), $w('JUNGLE', .5, .55), $w('GIRL', .5, .62), $w('NEXT', .7, .1)]);
 $check(IssueList::read([$cover, $namesOnly], IssueList::HEADINGS, ['Star Patrol', 'Jungle Girl']) === []

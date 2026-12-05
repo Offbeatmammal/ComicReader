@@ -235,6 +235,10 @@ final class Scanner
                 if ($reads = $edges->answers()) {
                     $result = $cut($reads);
                 }
+                if ($result['flags'] && !$edges->stopped) { // still flagged: every page, once (answers are cached)
+                    $edges->edges($pages, $expected, $result['groups'], $dir, every: true);
+                    $result = $cut($reads = $edges->answers());
+                }
                 $version = $edges->stopped ? '' : $version; // try the model again on the next run
             }
             if ($this->judge !== null && $result['flags']) {

@@ -29,14 +29,20 @@ $current = $starts ? max($starts) : 0; // first page of the story being read
     <a href="<?= h($base . $furthest . $q) ?>">Back to page <span class="furthest"><?= $furthest ?></span></a>
   </p>
   <?php /* After the last page: where to go next. reader.js shows it on the last page and keeps it hidden elsewhere. */ ?>
-  <div class="reader-end" id="reader-end"<?= $n < $total ? ' hidden' : '' ?>>
+  <?php ob_start() ?>
     <p>End of <?= h($title) ?></p>
     <p class="actions">
       <?php if ($end['next']): ?><a class="button primary" href="<?= h($end['next'][1]) ?>"><?= h($end['next'][0]) ?> ›</a><?php endif ?>
       <a class="button<?= $end['next'] ? '' : ' primary' ?>" href="/">Home</a>
       <?php if ($end['back']): ?><a href="<?= h($end['back'][1]) ?>"><?= h($end['back'][0]) ?></a><?php endif ?>
     </p>
-  </div>
+  <?php $endBox = ob_get_clean() ?>
+  <div class="reader-end" id="reader-end"<?= $n < $total ? ' hidden' : '' ?>><?= $endBox ?></div>
+  <?php /* Turning past the last page (swipe, tap, arrow key) opens the same choices over the page */ ?>
+  <dialog class="reader-end-dialog" id="end-dialog" aria-label="End of <?= h($title) ?>">
+    <?= $endBox ?>
+    <form method="dialog"><button class="button">Stay on this page</button></form>
+  </dialog>
   <input type="range" id="scrub" min="1" max="<?= $total ?>" value="<?= $n ?>" aria-label="Page" hidden>
   <?php /* Turning pages stays in view; everything else waits behind More so the page is not covered on a phone */ ?>
   <details class="more" id="more">

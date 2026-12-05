@@ -78,6 +78,7 @@ Anything doubtful becomes a **flag**, and an issue with flags goes to the review
 | `page 7 unreadable (...)` | A page that couldn't be decoded |
 | `no contents list` | The imprint has a contents source, but it knew nothing about this issue |
 | `page 7 read as ad, kept in a story` | The model read the page differently from the cut (also `read as story, left out`, `read as the start of CODE`, `read as more of the story before it`) |
+| `page 7 set from the model's read as an advert` | The cut followed the model's answer here (also `as a story page`, `as the start of CODE`): minor, check it at a glance |
 | `second look: page 7 looks like the advert on page 30 of issue 214` | A page a person kept in a story looks just like an advert marked in a nearby issue: the issue goes back to the queue, even if verified, until it is verified again |
 | `second look: page 0, the cover, looks like the first page of JUDGEDREDD` | A verified issue's cover, kept out of every story, was read since as the first page of the story after it: move it into that story (it stays the cover), or verify again |
 
@@ -85,7 +86,12 @@ Anything doubtful becomes a **flag**, and an issue with flags goes to the review
 
 With `ollama` set in `config.php`, the scanner first shows the model where every story run begins and ends: each
 run's first and last page and the page either side, flagged or not (most cuts people correct had no flag near them).
-The issue is cut again with those answers, and a page the cut still disagrees with is flagged (`read as ...`).
+The issue is cut again with those answers. An issue still flagged then has every page read, once (answers are cached
+per model and prompt, so a page is asked again only when the prompt changes), and is cut again. The cut obeys three
+kinds of answer, which proved right 90-97% of the time where they disagreed with it: a page read as a story page, a
+story page read as an advert, and a page read as the start of another expected story. Each page they move is flagged
+minor (`page 7 set from the model's read as an advert`), so one tap on Looks right clears it. Other answers (cover,
+pin-up, editorial) are only weighed, and a page the cut still disagrees with is flagged (`read as ...`).
 
 Then it shows the model the page behind each flag it can act on:
 

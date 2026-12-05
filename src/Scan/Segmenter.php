@@ -21,6 +21,10 @@ final class Segmenter
     private const int BEAM = 512;           // best partial cuts kept per page; exact for up to 9 expected stories
     private const float DEFAULT_LENGTH = 6.0;
     private const float SINGLE_RUN_PROSE = 2.5;
+    // Model answers the cut obeys rather than weighs: where one disagreed with the cut on checked issues, a page read
+    // as story was story 265 times in 273, a story page read as an advert was one 109 in 121, and a start naming
+    // another expected story started it 62 in 66. Covers, pin-ups and editorial stay evidence (48/157, 40/71, 17/23).
+    private const float TRUST = 25.0;
 
     /** @var list<Page> pages still to place, in order */
     private array $items = [];
@@ -30,6 +34,7 @@ final class Segmenter
     private array $strong = [];
     private array $end = [];
     private array $scores = [];
+    private bool $trust = true;
 
     /** @var array<int, ?string> per item with a model answer: the series code of the expected story it starts */
     private array $readStart = [];
@@ -100,10 +105,20 @@ final class Segmenter
         $this->expected = array_map($this->expectedFor(...), $this->stories);
         $this->evidence();
 
+        // cut once weighing the answers and once obeying the trusted ones: what they moved is flagged (minor)
+        $this->trust = false;
+        $before = $this->search();
+        $this->repair($before);
+        [$this->trust, $this->scores] = [true, []];
+        foreach ($this->items as $p) {
+            $p->kind = null;
+        }
         $groups = $this->search();
         $taken = $this->repair($groups);
+        $moved = $this->trustedChanges($this->cutOf($before), $this->cutOf($groups));
         $groups = $this->placePanels($groups);
         $result = $this->label($groups, $taken);
+        $result['flags'] = [...$result['flags'], ...$moved];
         foreach ($this->pages as $p) {
             if ($p->halfOf !== null) {
                 $spread = $this->pages[$p->halfOf];
@@ -111,6 +126,41 @@ final class Segmenter
             }
         }
         return $result;
+    }
+
+    /** @return array<int, ?string> page index => series code of its run ('' for an unknown story), absent if left out */
+    private function cutOf(array $groups): array
+    {
+        $cut = [];
+        foreach ($groups as $g) {
+            foreach ($g['pages'] as $i) {
+                $cut[$i] = $g['story'] === null ? '' : $this->stories[$g['story']]->seriesCode();
+            }
+        }
+        return $cut;
+    }
+
+    /** @return list<string> one flag per page the trusted answers moved to what the model read */
+    private function trustedChanges(array $before, array $after): array
+    {
+        $flags = [];
+        foreach ($this->items as $k => $p) {
+            $read = $this->reads[$p->index] ?? null;
+            [$was, $is] = [$before[$p->index] ?? null, $after[$p->index] ?? null];
+            if ($read === null || $was === $is) {
+                continue;
+            }
+            $what = match (true) {
+                $read->kind === 'ad' && $was !== null && $is === null => 'an advert',
+                $read->isStory() && $was === null && $is !== null => 'a story page',
+                ($this->readStart[$k] ?? null) !== null && $is === $this->readStart[$k] => 'the start of ' . $is,
+                default => null,
+            };
+            if ($what !== null) {
+                $flags[] = "page {$p->index} set from the model's read as $what";
+            }
+        }
+        return $flags;
     }
 
     /** Episode number and expected page count of a story in this issue. */
@@ -208,7 +258,8 @@ final class Segmenter
             $page = $this->items[$i];
             foreach ($best[$i] as $mask => [$score]) {
                 // leave page i out as non-story
-                $v = $score + $page->nonStory - 1.2 - (in_array(true, $page->hintMatch, true) ? 4.0 : 0.0);
+                $v = $score + $page->nonStory - 1.2 - (in_array(true, $page->hintMatch, true) ? 4.0 : 0.0)
+                    - ($this->trust && ($this->reads[$page->index] ?? null)?->kind === 'story' ? self::TRUST : 0.0);
                 if ($v > ($best[$i + 1][$mask][0] ?? -INF)) {
                     $best[$i + 1][$mask] = [$v, [$i, $mask, null, false]];
                 }
@@ -262,7 +313,14 @@ final class Segmenter
         }
         $starts = $this->readStart[$j] ?? null;
         if ($starts !== null && ($story === null || $this->stories[$story]->seriesCode() !== $starts)) {
-            $score -= 6.0; // it starts another expected story
+            $score -= $this->trust ? self::TRUST : 6.0; // it starts another expected story
+        }
+        if ($this->trust) {
+            foreach ($run as $t => $p) {
+                if (($this->reads[$p->index] ?? null)?->kind === 'ad' || $t > 0 && ($this->readStart[$j + $t] ?? null) !== null) {
+                    $score -= self::TRUST;
+                }
+            }
         }
         if ($j === 0 || $this->end[$j - 1] > 0) {
             $score += 1.5;
@@ -344,6 +402,7 @@ final class Segmenter
                 $edge = $side === 1 ? end($g['pages']) : $g['pages'][0];
                 $candidate = $order[$position[$edge] + $side] ?? null;
                 if ($have > $target - 1 || $candidate === null || isset($used[$candidate]) || !$comic($byIndex[$candidate])
+                    || $this->trust && ($this->reads[$candidate] ?? null)?->kind === 'ad'
                     || abs($have + $byIndex[$candidate]->length() - $target) >= abs($have - $target)) {
                     continue;
                 }

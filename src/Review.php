@@ -23,6 +23,7 @@ final readonly class Review
         'dropped' => ['Page left out', 1.0],
         'nocontents' => ['No contents list', 1.0],
         'listed' => ['Story names read from the issue’s own list', 0.3],
+        'model' => ['Pages set from a closer look', 0.3],
         'weak' => ['Unclear story boundaries', 0.5],
         'taken' => ['Page taken back into a story', 1.0],
         'read' => ['A closer look at the page disagrees', 1.0],
@@ -34,7 +35,7 @@ final readonly class Review
     public const array GROUPS = [
         'all' => 'Everything',
         'weak' => 'Only unclear story boundaries',
-        'minor' => 'Only unclear boundaries, left-out pages or names to confirm',
+        'minor' => 'Only unclear boundaries, left-out pages, names or pages to confirm',
         'missing' => 'An expected story not found',
         'unknown' => 'An unexpected story',
         'count' => 'Page count off',
@@ -136,6 +137,7 @@ final readonly class Review
             str_contains($flag, ' taken back into ') => 'taken',
             str_starts_with($flag, 'second look:') => 'second',
             (bool) preg_match('/^page \d+ read as /', $flag) => 'read',
+            (bool) preg_match('/^page \d+ set from the model/', $flag) => 'model',
             default => 'other',
         };
     }
@@ -145,7 +147,7 @@ final readonly class Review
         $only = fn(array $allowed) => !array_diff($kinds, $allowed);
         return match ($group) {
             'weak' => $only(['weak']),
-            'minor' => $only(['weak', 'dropped', 'listed']),
+            'minor' => $only(['weak', 'dropped', 'listed', 'model']),
             'missing', 'unknown', 'count' => in_array($group, $kinds, true),
             default => true,
         };

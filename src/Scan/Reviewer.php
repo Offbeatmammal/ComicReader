@@ -83,20 +83,21 @@ final class Reviewer
     /**
      * Read where every story run begins and ends, flagged or not: its first and last page, and the page either side
      * (most cuts people fix had no flag near them). The answers go to the cache; answers() hands them to the
-     * Segmenter, which flags what it cannot square with them.
+     * Segmenter, which flags what it cannot square with them. $every reads every page instead, for an issue still
+     * flagged: where a read disagrees with the cut it is nearly always right about story pages, adverts and starts.
      * @param list<Page> $pages
      * @param list<Story> $stories
      * @param list<array{pages: list<int>}> $groups
      */
-    public function edges(array $pages, array $stories, array $groups, string $imageDir): void
+    public function edges(array $pages, array $stories, array $groups, string $imageDir, bool $every = false): void
     {
         foreach ($pages as $p) {
             $this->byIndex[$p->index] = $p;
         }
         $this->cache = is_file($this->cacheFile) ? (json_decode((string) file_get_contents($this->cacheFile), true) ?: []) : [];
         $this->prompt = str_replace('{{stories}}', self::describe($stories), $this->template);
-        $want = [];
-        foreach ($groups as $g) {
+        $want = $every ? array_keys($this->byIndex) : [];
+        foreach ($every ? [] : $groups as $g) {
             [$a, $b] = [$g['pages'][0], end($g['pages'])];
             array_push($want, $a - 1, $a, $b, $b + 1);
         }

@@ -396,6 +396,16 @@ p.muted { color: var(--muted); }
 .reader-end .actions { justify-content: center; flex-wrap: wrap; gap: .5rem; }
 .reader .reader-end .button { background: #262626; color: #eee; border: 1px solid #555; text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; }
 .reader .reader-end .button.primary { background: #9cc4ff; color: #000; border-color: #9cc4ff; font-weight: 600; }
+.reader-end-dialog { background: #111; color: #eee; border: 1px solid #555; border-radius: 10px; padding: 1rem 1.25rem;
+  text-align: center; max-width: min(28rem, calc(100vw - 2rem)); }
+.reader-end-dialog::backdrop { background: rgb(0 0 0 / .6); }
+.reader-end-dialog p { margin: .25rem 0 .5rem; }
+.reader-end-dialog .actions { display: flex; justify-content: center; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.reader-end-dialog a:not(.button) { color: #9cc4ff; }
+.reader-end-dialog .button { background: #262626; color: #eee; border: 1px solid #555; text-decoration: none; min-height: 44px;
+  display: inline-flex; align-items: center; }
+.reader-end-dialog .button.primary { background: #9cc4ff; color: #000; border-color: #9cc4ff; font-weight: 600; }
+.reader-end-dialog form { margin-top: .5rem; }
 .reader-bar a.at-end { visibility: hidden; } /* kept for edge taps and the arrow key; the end box shows the choice */
 /* magnify.js on touch: a Check pages thumbnail opened large; tap to zoom, drag to pan */
 .zoom { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;

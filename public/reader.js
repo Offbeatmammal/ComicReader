@@ -13,7 +13,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   const $ = (s) => document.querySelector(s);
   const body = document.body, stage = $('#stage'), label = $('#label'), scrub = $('#scrub');
   const prevLink = $('a[rel="prev"]'), nextLink = $('a[rel="next"]'), fitLink = $('#fit'), hint = $('#hint');
-  const endNote = $('#reader-end'), resumeNote = $('#resume'), wholeIssue = $('#whole-issue'), storiesOnly = $('#stories-only');
+  const endDialog = $('#end-dialog'), endNote = $('#reader-end'), resumeNote = $('#resume'), wholeIssue = $('#whole-issue'), storiesOnly = $('#stories-only');
   const origButton = $('#originals'), altFrom = $('#alt-from');
   const crumb = $('nav [aria-current="page"]'), jump = $('#jump'), episode = jump?.querySelector('select'); // no story list when there is only one
   const BUCKETS = [800, 1200, 1600, 2000, 2800, 4000]; // few widths, so the server cache stays small
@@ -181,7 +181,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
     finishSlide();
     if (k < 0 || k >= pages.length) { // first/last page: spring back; past the last, show where to go next
       clamp(); apply(true);
-      if (k >= pages.length) setUi(true);
+      if (k >= pages.length) { setUi(true); if (endDialog && !endDialog.open) endDialog.showModal(); }
       return;
     }
     if (Math.abs(k - i) === 1 && prepare(k - i)) { // neighbouring page: slide it in
@@ -296,6 +296,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   // ---- controls overlay ---------------------------------------------------------------------------------
   const setUi = (show) => body.classList.toggle('ui-hidden', !show);
   const toggleUi = () => setUi(body.classList.contains('ui-hidden'));
+  endDialog?.addEventListener('click', (e) => { if (e.target === endDialog) endDialog.close(); }); // a tap beside the box
 
   prevLink.addEventListener('click', (e) => { e.preventDefault(); step(-1, { keepUi: true }); });
   resumeNote?.querySelector('a').addEventListener('click', (e) => { e.preventDefault(); go(reached - 1, { keepUi: true }); });
