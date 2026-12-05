@@ -13,7 +13,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   const $ = (s) => document.querySelector(s);
   const body = document.body, stage = $('#stage'), label = $('#label'), scrub = $('#scrub');
   const prevLink = $('a[rel="prev"]'), nextLink = $('a[rel="next"]'), fitLink = $('#fit'), hint = $('#hint');
-  const endNote = $('#reader-end'), resumeNote = $('#resume'), wholeIssue = $('#whole-issue');
+  const endNote = $('#reader-end'), resumeNote = $('#resume'), wholeIssue = $('#whole-issue'), storiesOnly = $('#stories-only');
   const origButton = $('#originals'), altFrom = $('#alt-from');
   const crumb = $('nav [aria-current="page"]'), jump = $('#jump'), episode = jump?.querySelector('select'); // no story list when there is only one
   const BUCKETS = [800, 1200, 1600, 2000, 2800, 4000]; // few widths, so the server cache stays small
@@ -240,6 +240,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
       resumeNote.querySelector('a').href = `${base}${reached}${q}`;
     }
     if (wholeIssue) [wholeIssue.href, wholeIssue.textContent] = [`/read/issue/${p.issue}/?at=${p.id}`, `Read the whole ${data.issues[p.issue]}`];
+    if (storiesOnly) storiesOnly.search = storiesOnly.search.replace(/at=\d+/, `at=${p.id}`);
     if (origButton) {
       origButton.hidden = !p.alt;
       origButton.textContent = originals ? 'Show the sharper copies' : 'Show the original scans';

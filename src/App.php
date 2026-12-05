@@ -352,6 +352,22 @@ final readonly class App
                 'jump' => $story || $p['kind'] === 'cover',
             ];
         }
+        // "Story pages only" (?stories=1|0 sets it, remembered for the account): covers and story pages, no adverts,
+        // editorial or promos. A place opened on a page it leaves out goes on to the next one it keeps.
+        // shortcut: a saved place counts pages in the list it was saved in; switching moves an old place a little.
+        $user = $this->auth->user();
+        if (isset($_GET['stories'])) {
+            $this->accounts->setStoriesOnly((int) $user['id'], $user['stories_only'] = $_GET['stories'] === '1');
+        }
+        $storiesOnly = (bool) ($user['stories_only'] ?? false);
+        if ($storiesOnly) {
+            $keep = fn(array $p) => in_array($p['kind'], ['cover', 'story'], true);
+            $at = array_search((int) ($_GET['at'] ?? 0), array_map(fn(array $p) => (int) $p['id'], $pages), true);
+            if ($at !== false && ($next = array_find(array_slice($pages, $at), $keep)) !== null) {
+                $_GET['at'] = $next['id'];
+            }
+            $pages = array_values(array_filter($pages, $keep)) ?: $pages;
+        }
         $next = ($id2 = $this->lib->neighbour($issue, 1)) ? $this->lib->issue($id2) : null;
         $plural = self::plural($issue['number_label']);
         // opened while checking this issue's pages: the trail leads back to the check, not the reading list
@@ -367,6 +383,7 @@ final readonly class App
         ], [
             'next' => $next ? ['Next: ' . issueName($next['number_label'], $next['number']), "/read/issue/{$next['id']}/1"] : null,
             'back' => $checking ? ["Back to checking $label", $checking] : ["Back to $plural", "/i/{$issue['imprint_code']}/issues"],
+            'stories' => $storiesOnly,
         ]);
     }
 
@@ -423,7 +440,7 @@ final readonly class App
             'bodyClass' => 'reader', 'base' => $base, 'title' => $title, 'page' => $client[$i],
             'pinned' => (bool) ($mark['pinned'] ?? false), 'markable' => $markable, 'furthest' => min((int) ($mark['page'] ?? 0), count($client)),
             'n' => $i + 1, 'total' => count($client), 'fit' => $fit, 'jump' => $jump, 'client' => $client, 'issues' => $issues,
-            'end' => ['next' => $end['next'] ?? null, 'back' => $end['back'] ?? null],
+            'end' => ['next' => $end['next'] ?? null, 'back' => $end['back'] ?? null], 'storiesOnly' => $end['stories'] ?? null,
         ]);
     }
 

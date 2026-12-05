@@ -113,6 +113,11 @@ final readonly class Accounts
         $this->pdo->prepare('UPDATE account SET reader_view = ? WHERE id = ?')->execute([(int) $on, $id]);
     }
 
+    public function setStoriesOnly(int $id, bool $on): void
+    {
+        $this->pdo->prepare('UPDATE account SET stories_only = ? WHERE id = ?')->execute([(int) $on, $id]);
+    }
+
     public function setHideRead(int $id, bool $on): void
     {
         $this->pdo->prepare('UPDATE account SET hide_read = ? WHERE id = ?')->execute([(int) $on, $id]);

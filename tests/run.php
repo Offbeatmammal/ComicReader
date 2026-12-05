@@ -524,6 +524,22 @@ $check($s === 303 && $loc === '/', "sign-in never sends you to another site (wen
 $check($http('GET', '/i/anthology', [], $viewer)[0] === 404 && $http('GET', "/img/thumb/$pageId", [], $viewer)[0] === 404
     && $http('GET', "/read/arc/$arcId/1", [], $viewer)[0] === 404, 'an account without the imprint gets 404 for it');
 [$reader] = $signIn('ReAdEr');
+// "Story pages only" in an issue read: covers and story pages, remembered; a place on an advert moves on to the next kept page
+$readPages = function (string $url) use ($http, $reader): array {
+    [, , $html] = $http('GET', $url, [], $reader);
+    preg_match('#id="arc-data">(.*?)</script>#s', $html, $m);
+    return [json_decode($m[1] ?? 'null', true)['pages'] ?? [], $html];
+};
+$other = Db::one($pdo, "SELECT id FROM page WHERE issue_id = ? AND kind NOT IN ('cover', 'story') AND hidden = 0 AND missing = 0 ORDER BY at LIMIT 1", [$issueOne]);
+$allPages = $readPages("/read/issue/" . $issueOne . "/1")[0];
+[$s, $loc] = $http('GET', "/read/issue/" . $issueOne . "/?at={$other['id']}&stories=1", [], $reader);
+[$kept, $soHtml] = $readPages($loc);
+$keptKinds = array_unique(array_column(Db::all($pdo, 'SELECT kind FROM page WHERE id IN (' . implode(',', array_column($kept, 'id') ?: [0]) . ')'), 'kind'));
+$stillOn = count($readPages("/read/issue/" . $issueOne . "/1")[0]) === count($kept);
+$http('GET', "/read/issue/" . $issueOne . "/?at={$kept[0]['id']}&stories=0", [], $reader);
+$check($s === 303 && count($kept) < count($allPages) && !array_diff($keptKinds, ['cover', 'story']) && $stillOn
+    && str_contains($soHtml, 'Show every page') && count($readPages("/read/issue/" . $issueOne . "/1")[0]) === count($allPages),
+    'Story pages only leaves out other pages, is remembered, and switches back (' . count($kept) . ' of ' . count($allPages) . ')');
 [$s, , $html] = $http('GET', '/i/anthology?view=series', [], $reader);
 $check($s === 200 && str_contains($html, 'Star Patrol') && !str_contains($html, 'href="/review"'), 'a reader sees the series, not the review queue');
 [$s, , $img] = $http('GET', "/img/thumb/$pageId", [], $reader);

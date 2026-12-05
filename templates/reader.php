@@ -57,6 +57,9 @@ $current = $starts ? max($starts) : 0; // first page of the story being read
     <?php if ($issues): ?><a id="whole-issue" href="/read/issue/<?= $page['issue'] ?>/?at=<?= $page['id'] ?>">Read the whole <?= h($issues[$page['issue']]) ?></a><?php endif ?>
     <a id="fit" href="<?= h($base . $n . ($fit === 'w' ? '' : '?fit=w')) ?>">Fit <?= $fit === 'w' ? 'page' : 'width' ?></a>
     <button type="button" id="fullscreen" hidden>Full screen</button>
+    <?php if (isset($storiesOnly)): /* an issue read: covers and story pages only, or every page (remembered) */ ?>
+      <a id="stories-only" href="<?= h($base . '?' . http_build_query(['at' => $page['id'], 'stories' => $storiesOnly ? 0 : 1])) ?>"><?= $storiesOnly ? 'Show every page' : 'Story pages only' ?></a>
+    <?php endif ?>
     <?php if (array_filter(array_column($client, 'alt'))): /* reader.js shows it on pages with a sharper copy */ ?>
       <button type="button" id="originals" hidden>Show the original scans</button>
       <span id="alt-from" hidden></span>
