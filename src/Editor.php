@@ -78,6 +78,15 @@ final readonly class Editor
             'issues' => Db::all($this->pdo, "SELECT id, status FROM issue WHERE id IN ($in)")];
         $this->pdo->exec("UPDATE page SET source = 'manual' WHERE issue_id IN ($in)");
         $this->pdo->exec("UPDATE issue SET status = 'verified' WHERE id IN ($in)");
+        // its "second look" flags have now been seen, so the Importer doesn't reopen it for them again
+        // undoing the verify leaves them seen (issue.looked keeps them)
+        foreach (Db::all($this->pdo, "SELECT id, flags, looked FROM issue WHERE id IN ($in)") as $r) {
+            $second = array_filter(json_decode($r['flags'] ?? '[]', true) ?: [], fn(string $f) => str_starts_with($f, 'second look:'));
+            if ($second) {
+                $looked = array_values(array_unique([...json_decode($r['looked'], true) ?: [], ...$second]));
+                $this->pdo->prepare('UPDATE issue SET looked = ? WHERE id = ?')->execute([json_encode($looked), $r['id']]);
+            }
+        }
         $this->pdo->prepare('INSERT INTO edit_log (action, payload, account_id) VALUES (?, ?, ?)')
             ->execute(['verify', json_encode($payload), $accountId]);
         $id = (int) $this->pdo->lastInsertId();

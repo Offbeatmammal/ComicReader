@@ -80,6 +80,40 @@ final class Reviewer
         return $suggestions;
     }
 
+    /**
+     * Read where every story run begins and ends, flagged or not: its first and last page, and the page either side
+     * (most cuts people fix had no flag near them). The answers go to the cache; answers() hands them to the
+     * Segmenter, which flags what it cannot square with them.
+     * @param list<Page> $pages
+     * @param list<Story> $stories
+     * @param list<array{pages: list<int>}> $groups
+     */
+    public function edges(array $pages, array $stories, array $groups, string $imageDir): void
+    {
+        foreach ($pages as $p) {
+            $this->byIndex[$p->index] = $p;
+        }
+        $this->cache = is_file($this->cacheFile) ? (json_decode((string) file_get_contents($this->cacheFile), true) ?: []) : [];
+        $this->prompt = str_replace('{{stories}}', self::describe($stories), $this->template);
+        $want = [];
+        foreach ($groups as $g) {
+            [$a, $b] = [$g['pages'][0], end($g['pages'])];
+            array_push($want, $a - 1, $a, $b, $b + 1);
+        }
+        try {
+            foreach (array_unique($want) as $i) {
+                if (isset($this->byIndex[$i]) && $this->byIndex[$i]->unreadable === null) {
+                    $this->ask($i, $imageDir);
+                }
+            }
+        } catch (\RuntimeException) {
+            $this->stopped = true;
+        }
+        if ($this->asked) {
+            $this->save();
+        }
+    }
+
     /** Ask about the pages behind one flag. @return bool true when the answer settles it */
     private function settle(string $flag, array $stories, array &$groups, string $imageDir, array &$suggestions): bool
     {

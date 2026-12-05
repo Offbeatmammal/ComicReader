@@ -26,6 +26,8 @@ $run = function (string $script) use (&$status): void {
 @unlink($config->data . '/scan-now'); // a "Scan now" request (Status page) is served by this run
 $note('scanning');
 $run('scan.php');
+$note('matching reprinted pages'); // sharper copies from collected editions (imprints with 'reprints')
+$run('alt-pages.php');
 $note('tidying up');
 $run('vacuum.php');
 $note('backing up');

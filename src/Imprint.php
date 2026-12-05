@@ -23,6 +23,7 @@ final readonly class Imprint
         public array $listHeadings = [],
         /** @var list<string> series printed as a panel on another page, not a page of their own (Scan\Segmenter) */
         public array $panelStories = [],
+        public bool $reprints = false,      // a collected edition: its bigger pages stand in for the same stories' elsewhere (AltPages)
     ) {}
 
     public function thumbPath(int $number, string $thumb): string

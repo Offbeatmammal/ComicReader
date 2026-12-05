@@ -25,6 +25,8 @@ final readonly class Review
         'listed' => ['Story names read from the issue’s own list', 0.3],
         'weak' => ['Unclear story boundaries', 0.5],
         'taken' => ['Page taken back into a story', 1.0],
+        'read' => ['A closer look at the page disagrees', 1.0],
+        'second' => ['Second look at a checked issue', 1.5],
         'other' => ['Other', 1.0],
     ];
 
@@ -63,7 +65,8 @@ final readonly class Review
     /**
      * Has an editor (or a correction) dealt with this flag? A verified issue has dealt with all of them. Otherwise a
      * flag is dealt with once every page it names (or every page of the story it names) has been set by hand or
-     * hidden (the scanner's own guesses don't count). "Missing", "no contents list" and "unreadable" need Verify. Flag positions are 0-based page pos, like the scanner's.
+     * hidden (the scanner's own guesses don't count). "Missing", "no contents list", "unreadable" and
+     * "second look" (pages a person set, which something learned since disagrees with) need Verify. Flag positions are 0-based page pos, like the scanner's.
      */
     public static function flagDone(string $flag, array $pages, string $status): bool
     {
@@ -80,7 +83,7 @@ final readonly class Review
             $story = array_filter($pages, fn(array $p) => ($p['kind'] ?? null) === 'story');
             return count(array_filter($story, $set)) === count($story);
         }
-        if (in_array(self::kindOf($flag), ['missing', 'unreadable'], true) || !preg_match('/\bpages? (\d+)(?:-(\d+))?/', $flag, $m)) {
+        if (in_array(self::kindOf($flag), ['missing', 'unreadable', 'second'], true) || !preg_match('/\bpages? (\d+)(?:-(\d+))?/', $flag, $m)) {
             return false;
         }
         foreach (range((int) $m[1], (int) ($m[2] ?? $m[1])) as $pos) {
@@ -131,6 +134,8 @@ final readonly class Review
             str_starts_with($flag, 'story names read from') => 'listed',
             str_starts_with($flag, 'weak boundaries') => 'weak',
             str_contains($flag, ' taken back into ') => 'taken',
+            str_starts_with($flag, 'second look:') => 'second',
+            (bool) preg_match('/^page \d+ read as /', $flag) => 'read',
             default => 'other',
         };
     }

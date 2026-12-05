@@ -33,6 +33,9 @@ return [
         //   'number_label' => 'Prog',      what an issue is called on the site (default "Issue")
         //   'numbering'    => 'volume',    "v2 05" in file names is volume 2 issue 5, shown "2.05"
         //   'index'        => '/path',     where the scanner keeps its work (default {data}/index/{code})
+        //   'reprints'     => true,        a collected edition of stories from the other titles: the reader shows
+        //                                   its pages in place of theirs where they match and are bigger (readers can
+        //                                   choose the original scans under More)
         //   'scan'         => false,       left out of a plain "bin/scan.php" run
         //   'contents'     => new CsvFile(__DIR__ . '/contents/title.csv'),
         //   'gcd_series'   => 162,         contents from the Grand Comics Database series with this id (see 'gcd')

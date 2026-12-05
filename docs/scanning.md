@@ -77,10 +77,16 @@ Anything doubtful becomes a **flag**, and an issue with flags goes to the review
 | `page 7 taken back into CODE` | A left-out page added to a story that was short |
 | `page 7 unreadable (...)` | A page that couldn't be decoded |
 | `no contents list` | The imprint has a contents source, but it knew nothing about this issue |
+| `page 7 read as ad, kept in a story` | The model read the page differently from the cut (also `read as story, left out`, `read as the start of CODE`, `read as more of the story before it`) |
+| `second look: page 7 looks like the advert on page 30 of issue 214` | A page a person kept in a story looks just like an advert marked in a nearby issue: the issue goes back to the queue, even if verified, until it is verified again |
 
 ## The second pass
 
-With `ollama` set in `config.php`, the scanner shows the model the page behind each flag it can act on:
+With `ollama` set in `config.php`, the scanner first shows the model where every story run begins and ends: each
+run's first and last page and the page either side, flagged or not (most cuts people correct had no flag near them).
+The issue is cut again with those answers, and a page the cut still disagrees with is flagged (`read as ...`).
+
+Then it shows the model the page behind each flag it can act on:
 
 - an **unknown story**: if the model reads one of the expected stories there, the pages are given to it; if there is
   no contents list, the story is named from the page (marked as a guess); otherwise the name goes to
@@ -102,6 +108,15 @@ answers outweigh what OCR found:
 The second cut can move boundaries the flags never pointed at, for example when stories are printed in a different
 order from the contents list, or one starts two pages early. It replaces the first cut only when it leaves fewer
 flags. Any page it needs that the model hasn't seen yet is asked about too.
+
+### Learning from what people check
+
+Pages set by hand on the site (edited, or verified) teach the scanner about other issues: how long a story's last
+episode was, what a scan group's credit page looks like, and what the adverts look like. A house ad runs for weeks,
+so a page that looks just like an advert someone marked up to 8 issues away is taken as an advert too. When a newly
+marked advert matches a page a person kept in a story, that issue gets a `second look` flag and comes back to the
+queue, verified or not; verify it again (or change the page) to settle it. An issue whose nearby adverts changed is
+scanned again on the next run.
 
 ### Choosing a model
 

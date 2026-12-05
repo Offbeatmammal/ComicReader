@@ -37,16 +37,25 @@ final readonly class Images
     /** Serve the scanner's thumbnail, or build and cache one when it is missing. */
     public function serveThumb(array $page): void
     {
-        $imprint = $this->imprintOf($page);
-        $scannerThumb = $page['thumb'] ? $imprint->thumbPath((int) $page['number'], $page['thumb']) : null;
-        if ($scannerThumb !== null && is_file($scannerThumb)) {
-            $this->send($scannerThumb, 'image/jpeg', 't' . $page['id'] . '-' . filemtime($scannerThumb));
-            return;
-        }
-        $this->servePage($page, self::THUMB_WIDTH, 'thumbs');
+        $path = $this->thumbFile($page);
+        $this->send($path, self::typeOf($path), 't' . $page['id'] . '-' . filemtime($path));
+    }
+
+    /** The page's thumbnail file: the scanner's, or one built and cached here. */
+    public function thumbFile(array $page): string
+    {
+        $scannerThumb = $page['thumb'] ? $this->imprintOf($page)->thumbPath((int) $page['number'], $page['thumb']) : null;
+        return $scannerThumb !== null && is_file($scannerThumb) ? $scannerThumb : $this->cached($page, self::THUMB_WIDTH, 'thumbs');
     }
 
     public function servePage(array $page, ?int $width, string $bucket = 'pages'): void
+    {
+        $path = $this->cached($page, $width, $bucket);
+        $this->send($path, self::typeOf($path), basename($path, '.' . pathinfo($path, PATHINFO_EXTENSION)));
+    }
+
+    /** The page at a width, from {data}/cache, extracted and stored there first if missing. */
+    private function cached(array $page, ?int $width, string $bucket): string
     {
         $tag = sprintf('%d-%s-%s-%s', $page['id'], $width ?? 'o', $page['issue_size'], $page['issue_mtime']);
         $dir = "{$this->config->data}/cache/$bucket";
@@ -58,7 +67,7 @@ final readonly class Images
         } else {
             touch($cached); // LRU: bin/vacuum.php deletes the least recently used files first
         }
-        $this->send($cached, self::typeOf($cached), $tag);
+        return $cached;
     }
 
     /** Raw bytes of one archive entry. Archive type is detected from its magic bytes, not the extension. */

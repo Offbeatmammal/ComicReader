@@ -172,7 +172,8 @@ final class Scanner
         $old = json_decode((string) @file_get_contents($this->path('issues', $number, 'json')), true);
         $path = $this->imprint->library . '/' . $file;
         return !is_array($old) || $old['file'] !== $file || $old['size'] !== filesize($path)
-            || $old['mtime'] !== filemtime($path) || ($old['version'] ?? '') !== $this->version();
+            || $old['mtime'] !== filemtime($path) || ($old['version'] ?? '') !== $this->version()
+            || ($old['learned'] ?? '') !== $this->learned->signature($number); // adverts marked nearby since
     }
 
     /** Changes with the scanner's code and the prompt, so changing either re-classifies every issue. */
@@ -226,9 +227,20 @@ final class Scanner
             $result = $cut([]);
             $suggestions = [];
             $version = $this->version();
+            $reads = [];
+            if ($this->judge !== null && $many && $result['groups']) {
+                // every run's edges, not only flagged pages: most cuts people fix had no flag near them
+                $edges = new Reviewer($this->judge, $this->prompt, $this->path('answers', $number, 'json'));
+                $edges->edges($pages, $expected, $result['groups'], $dir);
+                if ($reads = $edges->answers()) {
+                    $result = $cut($reads);
+                }
+                $version = $edges->stopped ? '' : $version; // try the model again on the next run
+            }
             if ($this->judge !== null && $result['flags']) {
                 $reviewer = new Reviewer($this->judge, $this->prompt, $this->path('answers', $number, 'json'));
                 $first = $result;
+                $edgeReads = $reads;
                 $suggestions = $reviewer->review($pages, $expected, $result, $dir);
                 // Cut the issue again with what the model saw: a start it read two pages early, or two stories
                 // printed in another order, moves every boundary it touches, not just the flagged one.
@@ -239,7 +251,7 @@ final class Scanner
                     if (count($again['flags']) <= count($result['flags'])) {
                         [$result, $suggestions] = [$again, $more];
                     } else {
-                        $cut([]); // the pages carry the cut they were given: put the first one back
+                        $cut($edgeReads); // the pages carry the cut they were given: put the first one back
                         $result = $first;
                         $suggestions = $reviewer->review($pages, $expected, $result, $dir);
                     }
@@ -265,7 +277,7 @@ final class Scanner
         }
         $issue = [
             'number' => $number, 'file' => $file, 'size' => filesize($path), 'mtime' => filemtime($path),
-            'version' => $version, 'status' => $result['flags'] ? 'review' : 'auto',
+            'version' => $version, 'learned' => $this->learned->signature($number), 'status' => $result['flags'] ? 'review' : 'auto',
             'flags' => array_values($result['flags']), 'notes' => $result['notes'],
             'contents' => $stories === null ? null : array_map(fn(Story $s) => $s->toArray(), $stories),
             'pages' => array_map(fn(Page $p) => $this->pageRow($p, $expected, $result['groups']), $pages),
@@ -307,6 +319,7 @@ final class Scanner
         $this->markHalves($number, $pages);
         foreach ($pages as $p) { // a scan group's credit page people have marked before, whatever this file is called
             $p->tagImage = $this->learned->isTag($this->thumbPath($number, $p->index));
+            $p->seenAd = $this->learned->seenAd($number, $this->thumbPath($number, $p->index)); // and an advert
         }
         return $pages;
     }
@@ -373,7 +386,8 @@ final class Scanner
             'group' => $p->kind === 'story' ? $p->group : null,
             'source' => $named && ($group['guess'] ?? false) ? 'guess' : 'auto',
         ] + ($p->halfOf !== null ? ['half_of' => $p->halfOf] : []) // the site hides it from reading
-          + ($p->tagImage ? ['markers' => ['scanner image']] : []); // and this, as a page like one people marked
+          + ($p->tagImage ? ['markers' => ['scanner image']] : []) // and this, as a page like one people marked
+          + ($p->seenAd !== null ? ['seen_ad' => $p->seenAd] : []); // the Importer's second look
     }
 
     private function thumb(string $image, string $out): void

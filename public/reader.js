@@ -14,6 +14,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   const body = document.body, stage = $('#stage'), label = $('#label'), scrub = $('#scrub');
   const prevLink = $('a[rel="prev"]'), nextLink = $('a[rel="next"]'), fitLink = $('#fit'), hint = $('#hint');
   const endNote = $('#reader-end'), resumeNote = $('#resume'), wholeIssue = $('#whole-issue');
+  const origButton = $('#originals'), altFrom = $('#alt-from');
   const crumb = $('nav [aria-current="page"]'), jump = $('#jump'), episode = jump?.querySelector('select'); // no story list when there is only one
   const BUCKETS = [800, 1200, 1600, 2000, 2800, 4000]; // few widths, so the server cache stays small
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -40,8 +41,14 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   } catch { hint.hidden = false; } // storage blocked: show it, as before
   document.addEventListener('gesturestart', (e) => e.preventDefault()); // Safari: no page zoom, we zoom the page image
 
+  // A page with a sharper copy in another edition (p.alt, a collected volume) shows that copy, unless this device
+  // asked for the original scans (More: "Show the original scans", kept in localStorage cr-originals).
+  let originals = false;
+  try { originals = localStorage.getItem('cr-originals') === '1'; } catch { /* storage blocked: sharper copies */ }
+  const img = (p) => (!originals && p.alt) || p;
+
   // ---- sizing -------------------------------------------------------------------------------------------
-  const dims = (p) => [p.w || cur.naturalWidth || 1000, p.h || cur.naturalHeight || 1400];
+  const dims = (p) => [img(p).w || cur.naturalWidth || 1000, img(p).h || cur.naturalHeight || 1400];
   const overflowX = () => bw * scale > W + 1, overflowY = () => bh * scale > H + 1;
 
   // Scale that fits page p on screen. Spreads that would be much smaller than full height fill the height
@@ -56,7 +63,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
     const b = BUCKETS.find((x) => x >= need) ?? 4000;
     return b >= w ? null : b; // null = original bytes, never upscaled by the server
   }
-  const urlFor = (p, b) => `/img/page/${p.id}${b ? `?w=${b}` : ''}`;
+  const urlFor = (p, b) => `/img/page/${img(p).id}${b ? `?w=${b}` : ''}`;
   const srcFor = urlFor;
   let shownWidth = Math.min(+new URL(cur.src).searchParams.get('w') || Infinity, dims(pages[i])[0]);
 
@@ -233,6 +240,12 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
       resumeNote.querySelector('a').href = `${base}${reached}${q}`;
     }
     if (wholeIssue) [wholeIssue.href, wholeIssue.textContent] = [`/read/issue/${p.issue}/?at=${p.id}`, `Read the whole ${data.issues[p.issue]}`];
+    if (origButton) {
+      origButton.hidden = !p.alt;
+      origButton.textContent = originals ? 'Show the sharper copies' : 'Show the original scans';
+      altFrom.hidden = !p.alt || originals;
+      altFrom.textContent = p.alt ? `This page is from ${p.alt.from}` : '';
+    }
     fitLink.textContent = fit === 'w' ? 'Fit page' : 'Fit width';
     fitLink.href = `${base}${num}${fit === 'w' ? '' : '?fit=w'}`;
     document.dispatchEvent(new CustomEvent('reader:page', { detail: p })); // edit.js follows the page on screen
@@ -299,6 +312,16 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
     layout(); update(); preload(); sharpen();
   });
 
+  origButton?.addEventListener('click', () => {
+    finishSlide();
+    originals = !originals;
+    try { localStorage.setItem('cr-originals', originals ? '1' : '0'); } catch { /* this visit only */ }
+    const p = pages[i], b = bucket(p);
+    loadToken++;
+    cur.src = urlFor(p, b);
+    shownWidth = b ?? dims(p)[0];
+    layout(); update(); preload();
+  });
   const fsButton = $('#fullscreen'), root = document.documentElement;
   const requestFs = root.requestFullscreen ?? root.webkitRequestFullscreen;
   if (requestFs && !matchMedia('(display-mode: standalone)').matches) {
@@ -467,6 +490,11 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   }
 
   const wanted = Number(location.pathname.split('/').pop()); // read before update() rewrites the address
+  if (originals && pages[i].alt) { // the server sent the sharper copy; this device wants the original
+    const b = bucket(pages[i]);
+    cur.src = urlFor(pages[i], b);
+    shownWidth = b ?? dims(pages[i])[0];
+  }
   update();
   layout();
   sharpen();

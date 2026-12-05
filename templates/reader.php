@@ -9,9 +9,10 @@ $current = $starts ? max($starts) : 0; // first page of the story being read
 <h1 class="visually-hidden"><?= h($title) ?></h1>
 
 <div class="stage fit-<?= $fit ?>" id="stage">
-  <img id="page" src="/img/page/<?= $page['id'] ?>?w=<?= $page['spread'] ? 2800 : 1600 ?>"
+  <?php $shown = $page['alt'] ?? $page; // the sharper copy from another edition, when there is one (reader.js: unless originals) ?>
+  <img id="page" src="/img/page/<?= $shown['id'] ?>?w=<?= $page['spread'] ? 2800 : 1600 ?>"
        alt="<?= h($title) ?>, page <?= $n ?>" draggable="false"
-       <?php if ($page['w'] && $page['h']): ?>width="<?= $page['w'] ?>" height="<?= $page['h'] ?>"<?php endif ?>>
+       <?php if ($shown['w'] && $shown['h']): ?>width="<?= $shown['w'] ?>" height="<?= $shown['h'] ?>"<?php endif ?>>
 </div>
 
 <div class="controls" id="controls">
@@ -56,6 +57,10 @@ $current = $starts ? max($starts) : 0; // first page of the story being read
     <?php if ($issues): ?><a id="whole-issue" href="/read/issue/<?= $page['issue'] ?>/?at=<?= $page['id'] ?>">Read the whole <?= h($issues[$page['issue']]) ?></a><?php endif ?>
     <a id="fit" href="<?= h($base . $n . ($fit === 'w' ? '' : '?fit=w')) ?>">Fit <?= $fit === 'w' ? 'page' : 'width' ?></a>
     <button type="button" id="fullscreen" hidden>Full screen</button>
+    <?php if (array_filter(array_column($client, 'alt'))): /* reader.js shows it on pages with a sharper copy */ ?>
+      <button type="button" id="originals" hidden>Show the original scans</button>
+      <span id="alt-from" hidden></span>
+    <?php endif ?>
     <form method="post" action="/bookmark" id="pin">
       <?= ComicReader\View::csrfField() ?>
       <input type="hidden" name="base" value="<?= h($base) ?>"><input type="hidden" name="title" value="<?= h($title) ?>">

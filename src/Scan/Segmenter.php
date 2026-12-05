@@ -466,6 +466,26 @@ final class Segmenter
                 }
             }
         }
+        // What the model read and the cut still disagrees with: reads outweigh the OCR but don't always win, and those
+        // are the cuts a person should see. Pin-ups and covers are left out: a story's title splash reads as either.
+        foreach ($this->items as $t => $p) {
+            $read = $this->reads[$p->index] ?? null;
+            if ($read === null) {
+                continue;
+            }
+            $first = $p->kind === 'story' && !($isStory($t - 1) && $this->items[$t - 1]->group === $p->group);
+            $code = $this->readStart[$t] ?? null;
+            if (in_array($read->kind, ['ad', 'editorial', 'text'], true) && $p->kind === 'story'
+                && ($p->story === null || !isset($this->panels[$p->story]))) {
+                $flags[] = "page {$p->index} read as {$read->kind}, kept in a story";
+            } elseif ($read->isStory() && $p->kind === 'nonstory' && !isset($this->sunk[$p->index])) {
+                $flags[] = "page {$p->index} read as story, left out";
+            } elseif ($code !== null && !($first && $p->story !== null && $this->stories[$p->story]->seriesCode() === $code)) {
+                $flags[] = "page {$p->index} read as the start of $code";
+            } elseif ($read->isStory() && !$read->startsStory && $first && $isStory($t - 1)) {
+                $flags[] = "page {$p->index} read as more of the story before it";
+            }
+        }
         return ['groups' => $groups, 'flags' => $flags, 'notes' => $notes];
     }
 }

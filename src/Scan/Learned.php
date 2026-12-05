@@ -14,7 +14,9 @@ use ComicReader\Imprint;
  *  - the words its checked title pages show (the logo as the OCR misreads it, a strapline), so a title page still
  *    names its story;
  *  - what a scan group's credit page looks like, so the same page in a new issue is a scanner page whatever its file
- *    is called.
+ *    is called;
+ *  - what the adverts people marked look like: a house ad runs for weeks, so the same page in an issue up to
+ *    AD_WINDOW away is an advert too (and a checked issue that kept it in a story gets a second look, Importer).
  * "Checked" means set by hand: pages with source 'manual' (editing or verifying an issue sets them).
  */
 final class Learned
@@ -23,22 +25,27 @@ final class Learned
     public const bool USE_TITLE_WORDS = false;
     private const int BACK = 4;          // issues back to look for a story's last episode
     private const float TAG_DIFF = 8.0;  // of 255 at 24x32 grey: a credit page repeats within 0-2, other pages 19+
+    /** Issues either side whose marked adverts a page is compared with. Measured on a 1,423-issue library: 143 pages
+     * matched a marked advert within 8 issues, 130 of them adverts themselves. */
+    public const int AD_WINDOW = 8;
 
     /**
      * @param array<string, array<int, int>> $lengths "code|title" => issue number => pages
      * @param array<int, list<array{0: string, 1: list<string>}>> $starts issue number => [series code, title-page words]
      * @param list<list<int>> $tags credit pages people marked, as 24x32 grey
+     * @param array<int, list<array{0: int, 1: list<int>}>> $ads issue number => [page, 24x32 grey] of marked adverts
      */
     public function __construct(
         private readonly array $lengths = [],
         private readonly array $starts = [],
         private readonly array $tags = [],
+        private readonly array $ads = [],
     ) {}
 
     /** Everything checked on the site for one imprint. */
     public static function fromDb(\PDO $pdo, Imprint $imprint): self
     {
-        $lengths = $starts = $tags = [];
+        $lengths = $starts = $tags = $ads = [];
         $ocr = [];
         $rows = Db::all($pdo, "SELECT i.number, s.code, a.title, p.entry, p.pos, p.spread, p.source, ep.episode_id
             FROM episode_page ep JOIN episode e ON e.id = ep.episode_id JOIN arc a ON a.id = e.arc_id
@@ -77,7 +84,14 @@ final class Learned
                 $tags[] = $grey;
             }
         }
-        return new self($lengths, $starts, $tags);
+        foreach (Db::all($pdo, "SELECT i.number, p.pos, p.thumb FROM page p JOIN issue i ON i.id = p.issue_id
+                JOIN imprint m ON m.id = i.imprint_id WHERE m.code = ? AND p.kind IN ('ad', 'promo') AND p.source = 'manual'", [$imprint->code]) as $r) {
+            $grey = self::grey($imprint->thumbPath((int) $r['number'], (string) $r['thumb']));
+            if ($grey !== null && self::spread($grey) >= 12) { // a blank page looks like every other
+                $ads[(int) $r['number']][] = [(int) $r['pos'], $grey];
+            }
+        }
+        return new self($lengths, $starts, $tags, $ads);
     }
 
     /**
@@ -134,6 +148,39 @@ final class Learned
     {
         $grey = $this->tags ? self::grey($thumb) : null;
         return $grey !== null && (bool) array_filter($this->tags, fn(array $t) => self::diff($t, $grey) < self::TAG_DIFF);
+    }
+
+    /** @return array{0: int, 1: int}|null [issue, page] of a marked advert up to AD_WINDOW away this thumbnail matches */
+    public function seenAd(int $number, string $thumb): ?array
+    {
+        $near = $this->adsNear($number);
+        $grey = $near ? self::grey($thumb) : null;
+        $best = null;
+        foreach ($grey === null ? [] : $near as [$n, $pos, $ad]) {
+            $d = self::diff($ad, $grey);
+            if ($d < self::TAG_DIFF && ($best === null || $d < $best[0])) {
+                $best = [$d, $n, $pos];
+            }
+        }
+        return $best === null ? null : [$best[1], $best[2]];
+    }
+
+    /** What an issue's scan learned from the others, so the scanner scans it again when that changes. */
+    public function signature(int $number): string
+    {
+        return implode(',', array_map(fn(array $a) => "$a[0]:$a[1]", $this->adsNear($number)));
+    }
+
+    /** @return list<array{0: int, 1: int, 2: list<int>}> [issue, page, grey] of the marked adverts near this issue */
+    private function adsNear(int $number): array
+    {
+        $out = [];
+        for ($n = $number - self::AD_WINDOW; $n <= $number + self::AD_WINDOW; $n++) {
+            foreach ($n === $number ? [] : $this->ads[$n] ?? [] as [$pos, $grey]) {
+                $out[] = [$n, $pos, $grey];
+            }
+        }
+        return $out;
     }
 
     /** A thumbnail (or one half of a spread's: $part 0 or 1) as 24x32 grey, as the halves check compares them. */

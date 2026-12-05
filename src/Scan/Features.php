@@ -15,8 +15,8 @@ final class Features
     public const string END = '/NEXT\W*(WEEK|ISSUE|MONTH|TIME|EPISODE)|\bTHE\W*END\b|CONTINUED|TO\W*BE\W*CONT|CONCLUDES|FINAL\W*PART|NEXT\W*:/u';
     public const string CREDITS = '/SCRIPT|WRITTEN\W*BY|WRITER|\bSTORY\W*(BY|:)|\bART\W*(BY|:)|ARTIST|PENCIL|LETTER(S|ING|ER)\b'
         . '|COLOU?R(S|IST|ING)?\W*(BY|:)|\bINKS?\b|EDITOR\W*:/u';
-    public const string EDITORIAL = '/SUBSCRIB|ON\W*SALE|COMPETITION|\bWIN\b|FREE\W*GIFT|WWW\.|\.COM\b|NEWSAGENT|NEWSSTAND|PIN\W*UP'
-        . '|PRINTED|PUBLISHED|POSTCODE|ZIP\W*CODE|ADDRESS|[£$¢]|\bORDER\b|SPECIAL\W*OFFER|AVAILABLE|PRICE|DEAR\W*EDITOR'
+    public const string EDITORIAL = '/SUBSCRIB|ON\W*SALE|COMPETITION|\bWIN\W+(A|AN|ONE)\b|FREE\W*GIFT|WWW\.|\.COM\b|NEWSAGENT|NEWSSTAND|PIN\W*UP'
+        . '|PRINTED|PUBLISHED|POSTCODE|ZIP\W*CODE|ADDRESS|[£$¢]\s*\d|\bORDER\b|SPECIAL\W*OFFER|AVAILABLE|PRICE|DEAR\W*EDITOR'
         . '|LETTERS?\W*PAGE|CLOSING\W*DATE|COUPON|MAIL\W*TODAY|SEND\W*(NO\W*)?MONEY|\bONLY\W*[£$\d]|\d+\s*PAGES\b/u';
     public const string PROMO = '/NEXT\W*ISSUE|COMING\W*SOON|ON\W*SALE|NEW\W*FROM|AVAILABLE/u';
     public const string SCANNER_NAME = '/(^|[^a-z])(tag|tagpage|scan(ner|ned|s)?|z{1,3}_|zz|ripp?ed|team|logo|credits?page|info)([^a-z]|$)/';
@@ -73,7 +73,9 @@ final class Features
             $p->end = (bool) preg_match(self::END, $p->text(0.84));
             $p->credits = self::distinct(self::CREDITS, $text, 5);
             $p->credits += self::creatorBox($p, $creators);
-            $p->editorial = self::distinct(self::EDITORIAL, $text, 6);
+            // Editorial words, not in a publisher's small print at the foot of a story page. A lone "£" is OCR noise in
+            // speech balloons, "win" is dialogue: so a price and "win a" only.
+            $p->editorial = self::distinct(self::EDITORIAL, $p->text(null, 0.9), 6);
             $p->editorialBody = self::distinct(self::EDITORIAL, $p->text(null, 0.84), 6);
             $p->promo = (bool) preg_match(self::PROMO, $text);
 
@@ -132,6 +134,9 @@ final class Features
             if (preg_match('/advert|\bad\b|ads|letters|pin.?up|poster|contents|editorial/i', $p->hint)) {
                 $score += 4;
             }
+        }
+        if ($p->seenAd !== null) {
+            $score = max($score, 3.0); // it looks just like an advert people marked nearby
         }
         return round($score, 2);
     }

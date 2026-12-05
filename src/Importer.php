@@ -147,8 +147,37 @@ final class Importer
 
         $pageIds = $this->importPages($issueId, $j['pages'] ?? []);
         $this->importEpisodes($imprintId, $issueId, $j['pages'] ?? [], $pageIds);
+        $this->secondLook($issueId, $j['pages'] ?? []);
         $this->pdo->commit();
         return true;
+    }
+
+    /**
+     * A page a person kept in a story that now looks just like an advert marked in a nearby issue (the scan's
+     * "seen_ad", Learned::seenAd()) puts the issue back in the queue with a "second look" flag, verified or not,
+     * until an editor verifies it again (Editor::verify() keeps the flag in issue.looked) or changes the page.
+     * @param list<array<string, mixed>> $pages
+     */
+    private function secondLook(int $issueId, array $pages): void
+    {
+        $issue = Db::one($this->pdo, 'SELECT status, flags, looked FROM issue WHERE id = ?', [$issueId]);
+        $looked = json_decode($issue['looked'], true) ?: [];
+        $set = [];
+        foreach (Db::all($this->pdo, "SELECT pos, kind FROM page WHERE issue_id = ? AND source = 'manual'", [$issueId]) as $r) {
+            $set[(int) $r['pos']] = $r['kind'];
+        }
+        $second = [];
+        foreach ($pages as $p) {
+            $flag = isset($p['seen_ad']) ? "second look: page {$p['i']} looks like the advert on page {$p['seen_ad'][1]} of issue {$p['seen_ad'][0]}" : null;
+            if ($flag !== null && ($set[(int) $p['i']] ?? null) === PageKind::Story->value && !in_array($flag, $looked, true)) {
+                $second[] = $flag;
+            }
+        }
+        if ($second) {
+            $flags = $issue['status'] === 'verified' ? $second : [...(json_decode($issue['flags'], true) ?: []), ...$second];
+            $this->pdo->prepare("UPDATE issue SET status = 'review', flags = ? WHERE id = ?")
+                ->execute([json_encode(array_values(array_unique($flags))), $issueId]);
+        }
     }
 
     /**
@@ -162,7 +191,7 @@ final class Importer
             $existing[$r['entry']] = ['id' => (int) $r['id'], 'manual' => $r['source'] === 'manual'];
         }
         // A spread scanned again as its two halves (index "half_of"): the halves are hidden from reading, manual or not,
-        // since hiding is about the page, not its story. shortcut: "Show again" on a half lasts until the issue re-imports.
+        // since hiding is about the page, not its story. "Show again" on a half lasts only until the issue re-imports.
         $update = $this->stmt('page_upd', 'UPDATE page SET pos = ?, w = ?, h = ?, spread = ?, thumb = ?, missing = 0,
                 hidden = MAX(hidden, ?),
                 kind = CASE WHEN source = \'manual\' THEN kind ELSE ? END,

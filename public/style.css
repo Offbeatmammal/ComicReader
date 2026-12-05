@@ -383,7 +383,7 @@ p.muted { color: var(--muted); }
   background: #262626; color: #eee; border: 1px solid #555; text-decoration: none; text-align: center; }
 .more .reader-bar > form:not(.jump) button:hover, .more .reader-bar > button:hover, .more #fit:hover, .more #whole-issue:hover { background: #333; }
 .more #pin button[aria-pressed="true"] { border-color: var(--pin, #e5b143); }
-.more #offline-status { grid-column: 1 / -1; text-align: center; font-size: .85rem; color: #bbb; }
+.more #offline-status, .more #alt-from { grid-column: 1 / -1; text-align: center; font-size: .85rem; color: #bbb; }
 .more #offline-status:empty { display: none; }
 .reader .edit-panel > summary { justify-content: center; color: #9cc4ff; }
 .reader .edit-panel > summary::before { content: "▸"; display: inline-block; width: 1em; margin-right: .3em; transition: transform .15s; }

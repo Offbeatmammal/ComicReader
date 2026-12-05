@@ -171,7 +171,8 @@ $fb = new Imprint('fb', 'Test Comics', 'Issue', "$tmp/library/anthology", "$tmp/
 (new Scanner($fb, new Archive(), new FakeReader($text), $blind, 'Prompt. {{stories}}', fallback: $cloud))->run(only: [2]);
 $fbTwo = json_decode((string) file_get_contents("$tmp/index/fb/issues/0002.json"), true);
 $check($blind->asked > 0 && $cloud->asked > 0 && $cloud->asked <= $blind->asked
-    && in_array('unknown story at pages 1-7: settled by cloud', $fbTwo['notes'], true) && $fbTwo['pages'][1]['series'] === 'Star Patrol',
+    // the run's end moves with what the first model read at the run's edges (Reviewer::edges())
+    && preg_grep('/^unknown story at pages 1-\d+: settled by cloud$/', $fbTwo['notes']) && $fbTwo['pages'][1]['series'] === 'Star Patrol',
     'the fallback model settles what the first could not, and is asked no more than it');
 
 $check((new Scanner($serial, new Archive(), new FakeReader([])))->run()['scanned'] === 1, 'a single-story run scans');
@@ -306,6 +307,23 @@ $check($second['imported'] === 2 && $after['kind'] === 'ad' && $after['episode_i
 $issueOne = (int) Db::one($pdo, "SELECT i.id FROM issue i JOIN imprint m ON m.id = i.imprint_id WHERE m.code = 'anthology' AND number = 1")['id'];
 $compare = Review::compare($lib->issue($issueOne), $lib->issuePages($issueOne));
 $check($compare[0]['expected'] === 3.0 && $compare[0]['actual'] === 2, 'Check pages compares pages with the contents list');
+// Second look: a verified issue whose story page now looks like an advert marked nearby goes back to the queue,
+// until it is verified again
+(new Editor($pdo))->verify([$issueOne], null);
+$one = Db::one($pdo, 'SELECT imprint_id FROM issue WHERE id = ?', [$issueOne]);
+$src = glob("$tmp/index/*/issues/0001.json");
+$j = json_decode((string) file_get_contents($src[0]), true);
+$story = array_values(array_filter($j['pages'], fn(array $pg) => $pg['kind'] === 'story'))[0]['i'];
+$j['pages'][$story]['seen_ad'] = [3, 30];
+file_put_contents("$tmp/second.json", json_encode($j));
+$importer->importIssue((int) $one['imprint_id'], "$tmp/second.json");
+$again = Db::one($pdo, 'SELECT status, flags FROM issue WHERE id = ?', [$issueOne]);
+$check($again['status'] === 'review' && json_decode($again['flags'], true) === ["second look: page $story looks like the advert on page 30 of issue 3"],
+    'a verified issue whose story page looks like an advert marked nearby is checked again');
+(new Editor($pdo))->verify([$issueOne], null);
+$pdo->exec("UPDATE issue SET src_hash = NULL WHERE id = $issueOne");
+$importer->importIssue((int) $one['imprint_id'], "$tmp/second.json");
+$check(Db::one($pdo, 'SELECT status FROM issue WHERE id = ?', [$issueOne])['status'] === 'verified', 'verified again, it stays verified');
 
 // Rename or merge a story: its pages go to the other, a re-import doesn't bring the old one back, undo does
 $byImprint = [];
@@ -430,6 +448,13 @@ $check($http('GET', '/i/anthology', [], $viewer)[0] === 404 && $http('GET', "/im
 $check($s === 200 && str_contains($html, 'Star Patrol') && !str_contains($html, 'href="/review"'), 'a reader sees the series, not the review queue');
 [$s, , $img] = $http('GET', "/img/thumb/$pageId", [], $reader);
 $check($s === 200 && str_starts_with($img, "\xFF\xD8"), 'a reader gets thumbnails');
+// A sharper copy of a page from another edition (page_alt) shows in its place; More offers the original scans
+$copy = (int) Db::one($pdo, 'SELECT id FROM page WHERE id <> ? LIMIT 1', [$pageId])['id'];
+$pdo->prepare('INSERT INTO page_alt (page_id, alt_id, score) VALUES (?, ?, 1)')->execute([$pageId, $copy]);
+[, , $html] = $http('GET', "/read/arc/$arcId/1", [], $reader);
+$check(str_contains($html, "<img id=\"page\" src=\"/img/page/$copy?") && str_contains($html, "\"alt\":{\"id\":$copy,")
+    && str_contains($html, 'id="originals"'), 'a page with a sharper copy elsewhere shows that copy, with a switch back to the original');
+$pdo->exec('DELETE FROM page_alt');
 $csrf = $csrfOf($http('GET', '/account', [], $reader)[2]);
 $http('POST', '/bookmark', ['csrf' => $csrf, 'base' => "/read/arc/$arcId/", 'title' => 'The Lost Moon', 'page' => 2, 'total' => 3,
     'label' => 'Issue 1 · Ep 1'], $reader);
@@ -526,6 +551,10 @@ $check(Story::repair('â€¦For the Future') === '…For the Future' && Story::
 Numbering::register('Vol', 'volume');
 $check(Numbering::format('Vol', 3012) === '3.12' && Numbering::format('Vol', 5201) === '201'
     && Numbering::candidates('Vol', '3.12') === [3012], 'volume numbering: 3012 is 3.12, 5201 is 201');
+$d = [[10, 40, 50, 60], [42, 12, 45, 50], [50, 47, 30, 31], [55, 50, 44, 20], [11, 60, 60, 60]];
+$check(AltPages::pick($d) === [[0, 0], [1, 1], [3, 3]], 'reprint matching keeps only sure, mutual matches');
+$check(AltPages::pick([[10, 60, 60], [60, 60, 12], [60, 11, 60]]) === [[0, 0], [1, 2]] && AltPages::pick([]) === [],
+    'a match out of reading order is dropped');
 $check(App::back('/\\evil.example') === '/' && App::back("/ok\n") === '/' && App::back('/read/arc/1/2?fit=w') === '/read/arc/1/2?fit=w',
     'return addresses stay on this site');
 $check(Review::describe('weak boundaries at pages 7-11') === 'unclear story boundaries at pages 8–12'
@@ -550,6 +579,12 @@ $tag = Learned::grey($tagFile);
 $check((new Learned(tags: [$tag]))->isTag($tagFile) && !(new Learned())->isTag($tagFile)
     && !(new Learned(tags: [array_map(fn(int $v) => 255 - $v, $tag)]))->isTag($tagFile),
     'a page that looks just like a marked scanner page is one');
+$ads = new Learned(ads: [50 => [[30, $tag]]]);
+$check($ads->seenAd(55, $tagFile) === [50, 30] && $ads->seenAd(50, $tagFile) === null && $ads->seenAd(59, $tagFile) === null
+    && $ads->signature(55) === '50:30' && $ads->signature(70) === '',
+    'a page that looks just like an advert marked up to 8 issues away is one; its own issue and farther ones are not');
+$check(Review::kindOf('second look: page 3 looks like the advert on page 30 of issue 50') === 'second'
+    && Review::kindOf('page 4 read as ad, kept in a story') === 'read', 'second-look and read flags recognised');
 unlink($tagFile);
 $check(Images::bucket(1) === 800 && Images::bucket(1601) === 2000 && Images::bucket(9999) === 4000, 'image widths round up to the reader sizes');
 

@@ -19,6 +19,8 @@ final class Page
     public bool $small = false;       // an outlier small image: a scanner's tag page
     public bool $scannerName = false; // a file name like "scan by ..." or "tag.jpg"
     public bool $tagImage = false;    // looks just like a scan group's credit page someone marked (Learned::isTag())
+    /** @var array{0: int, 1: int}|null [issue number, page] of an advert people marked nearby it looks just like */
+    public ?array $seenAd = null;     // (Learned::seenAd())
     public string $hint = '';         // story words from the file name ("Iron Man 03 - page 2.jpg")
     /** @var list<int> evidence per expected story, 0-8 */
     public array $match = [];

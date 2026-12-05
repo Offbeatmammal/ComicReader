@@ -64,6 +64,7 @@ final readonly class Config
                 scan: $i['scan'] ?? true,
                 listHeadings: array_values(array_map('strval', (array) ($i['list_headings'] ?? []))),
                 panelStories: array_values(array_map('strval', (array) ($i['panel_stories'] ?? []))),
+                reprints: (bool) ($i['reprints'] ?? false),
             );
         }
         $signIn = $c['sign_in'] ?? 'accounts';

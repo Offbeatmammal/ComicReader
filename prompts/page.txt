@@ -13,8 +13,12 @@ kind is one of:
 - "text": a page of prose, such as a text story or an article
 - "pinup": a full-page picture that is not part of a story
 
+A full-page picture with speech balloons, captions or a "to be continued" box is a story page, not a pinup. A page
+selling another comic, book, game or product is an ad, even when it shows that comic's cover: "cover" is only this
+issue's own front or back cover.
+
 starts_story is true when this is the first page of a story: it shows the story's title, usually with a credit box
-or a large opening panel.
+or a large opening panel. A logo in a "next issue" or "coming soon" box, or on an ad, does not start a story.
 
 series is the name of the strip or feature as printed on the page, and title is the story's own title if it has one.
 Titles are usually at the top of a story's first page, but may run down the side of the page, sit in a banner at

@@ -400,6 +400,7 @@ final readonly class App
         $jump = [];
         $client = []; // compact page list for reader.js, which turns pages without reloading
         $issues = []; // issue id => "Issue 37", for "Read the whole Issue 37"
+        $alts = $this->altPages(array_column($pages, 'id'));
         $last = null;
         foreach ($pages as $k => $p) {
             if ($p['label'] !== $last && ($p['jump'] ?? true)) {
@@ -407,7 +408,7 @@ final readonly class App
             }
             $last = $p['label'];
             $client[] = ['id' => $p['id'], 'w' => $p['w'], 'h' => $p['h'], 'spread' => (bool) $p['spread'], 'label' => $p['label'],
-                'issue' => (int) $p['issue_id']];
+                'issue' => (int) $p['issue_id']] + (isset($alts[(int) $p['id']]) ? ['alt' => $alts[(int) $p['id']]] : []);
             if ($numberLabel !== null) {
                 $issues[(int) $p['issue_id']] ??= issueName($numberLabel, $p['number']);
             }
@@ -424,6 +425,27 @@ final readonly class App
             'n' => $i + 1, 'total' => count($client), 'fit' => $fit, 'jump' => $jump, 'client' => $client, 'issues' => $issues,
             'end' => ['next' => $end['next'] ?? null, 'back' => $end['back'] ?? null],
         ]);
+    }
+
+    /**
+     * Sharper copies of these pages from another edition (page_alt) that this reader may see.
+     * @param list<int|string> $pageIds
+     * @return array<int, array{id: int, w: ?int, h: ?int, from: string}>
+     */
+    private function altPages(array $pageIds): array
+    {
+        $visible = $this->accounts->imprintIds($this->auth->user());
+        $out = [];
+        foreach (Db::all($this->pdo, 'SELECT pa.page_id, a.id, a.w, a.h, i.imprint_id, i.number, m.name, m.number_label
+                FROM page_alt pa JOIN page a ON a.id = pa.alt_id JOIN issue i ON i.id = a.issue_id JOIN imprint m ON m.id = i.imprint_id
+                WHERE pa.page_id IN (SELECT value FROM json_each(?)) AND a.hidden = 0 AND a.missing = 0 AND i.missing = 0',
+                [json_encode(array_map('intval', $pageIds))]) as $r) {
+            if ($visible === null || in_array((int) $r['imprint_id'], $visible, true)) {
+                $out[(int) $r['page_id']] = ['id' => (int) $r['id'], 'w' => $r['w'] === null ? null : (int) $r['w'],
+                    'h' => $r['h'] === null ? null : (int) $r['h'], 'from' => $r['name'] . ' ' . issueName($r['number_label'], $r['number'])];
+            }
+        }
+        return $out;
     }
 
     // ---- accounts ------------------------------------------------------------------------------------------
