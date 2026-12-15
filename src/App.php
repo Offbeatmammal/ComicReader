@@ -354,7 +354,7 @@ final readonly class App
         }
         // "Story pages only" (?stories=1|0 sets it, remembered for the account): covers and story pages, no adverts,
         // editorial or promos. A place opened on a page it leaves out goes on to the next one it keeps.
-        // shortcut: a saved place counts pages in the list it was saved in; switching moves an old place a little.
+        // Limit: a saved place counts pages in the list it was saved in; switching moves an old place a little.
         $user = $this->auth->user();
         if (isset($_GET['stories'])) {
             $this->accounts->setStoriesOnly((int) $user['id'], $user['stories_only'] = $_GET['stories'] === '1');
@@ -682,7 +682,10 @@ final readonly class App
     /** Hide, show, re-kind or move pages (form posts from the reader and the Pages view), then go back. */
     private function edit(): null
     {
-        $action = (string) ($_POST['action'] ?? '');
+        // A one-tap button in the Pages view's bar ("do": "kind:ad", "story:12") beats the bar's lists, which post too
+        $do = (string) ($_POST['do'] ?? '');
+        $story = str_starts_with($do, 'story:');
+        $action = $story ? 'assign' : ($do !== '' ? $do : (string) ($_POST['action'] ?? ''));
         $kind = (string) ($_POST['kind'] ?? '');
         if (str_starts_with($action, 'kind:')) { // the Pages view's one "Change ticked pages" list
             [$action, $kind] = ['kind', substr($action, 5)];
@@ -694,8 +697,8 @@ final readonly class App
             }
             $arc = null;
             $new = ['series' => trim((string) ($_POST['new_series'] ?? '')), 'title' => trim((string) ($_POST['new_title'] ?? ''))];
-            if ($action === 'assign' && $new['series'] === '') {
-                $arc = $this->lib->arc((int) ($_POST['arc_id'] ?? 0)) ?? throw new \InvalidArgumentException('Choose a story to move the pages to.');
+            if ($action === 'assign' && ($story || $new['series'] === '')) {
+                $arc = $this->lib->arc($story ? (int) substr($do, 6) : (int) ($_POST['arc_id'] ?? 0)) ?? throw new \InvalidArgumentException('Choose a story to move the pages to.');
                 $this->visible($arc['imprint_id']);
             }
             $editor = new Editor($this->pdo);
@@ -787,7 +790,7 @@ final readonly class App
         header('Cache-Control: private, no-store');
         echo json_encode(array_map(fn(array $r) => ['id' => (int) $r['id'],
             'label' => Library::storyName($r['series'], $r['title']) . (isset($r['from'])
-                ? ' · from ' . issueName($page['number_label'], $r['from'])
+                ? ' · in ' . issueName($page['number_label'], $r['from'])
                 : ($r['number_from'] !== null ? ' (' . span($r['number_from'], $r['number_to'], $page['number_label']) . ')' : ''))],
             $rows),
             JSON_THROW_ON_ERROR);
@@ -1022,7 +1025,7 @@ final readonly class App
             'suggestions' => $check && ($imprint = $this->config->imprint($issue['imprint_code']))
                 ? Review::suggestions($imprint, (int) $issue['number'], $pages) : [],
             'stories' => array_map(fn(array $r) => ['id' => (int) $r['id'], 'label' => Library::storyName($r['series'], $r['title'])
-                . (isset($r['from']) ? ' · from ' . issueName($issue['number_label'], $r['from']) : '')],
+                . (isset($r['from']) ? ' · in ' . issueName($issue['number_label'], $r['from']) : '')],
                 $this->lib->issueStories($issue)),
             'prev' => $this->lib->neighbour($issue, -1),
             'next' => $this->lib->neighbour($issue, 1),

@@ -1,8 +1,9 @@
 # Contents lists and plug-ins
 
-A contents list tells the scanner what an issue should hold: which stories, in which order, and how long each is.
-It is optional, but for anthologies it makes the difference between a scan that is mostly right and one that is
-nearly always right. Set one per imprint in `config.php`:
+A contents list tells the scanner what an issue must contain: which stories, in which order, and the length of each.
+A contents source is the plug-in or file that gives the contents lists. Contents lists are optional. But for
+anthologies, they change a scan that is mostly correct into a scan that is almost always correct. Set one contents
+source for each imprint in `config.php`:
 
 ```php
 'contents' => new ComicReader\Contents\JsonFile(__DIR__ . '/contents/planet.json'),
@@ -10,73 +11,84 @@ nearly always right. Set one per imprint in `config.php`:
 
 ## The Grand Comics Database
 
-[The GCD](https://www.comics.org) indexes a great many comics sequence by sequence, with page counts and credits.
-If your title is there, it is the easiest contents list to use: find the series on comics.org, take the number from
-its address (`https://www.comics.org/series/162/` is 162), and set it on the imprint:
+[The GCD](https://www.comics.org) indexes many comics sequence by sequence, with page counts and credits. If your
+title is in the GCD, it is the easiest contents source to use:
+
+1. Find the series on comics.org.
+2. Take the number from its address (`https://www.comics.org/series/162/` is 162).
+3. Set the number on the imprint:
 
 ```php
 'planet' => ['name' => 'Planet Comics', 'library' => '/srv/comics/Planet Comics', 'gcd_series' => 162],
 ```
 
-Register an account at comics.org and add it to `config.php`, as `'gcd' => ['user' => ..., 'password' => ...]`.
-Without one the GCD allows only 30 requests an hour, which is about 30 new issues; with one, 2,000 a day. Each issue
-is fetched once and kept under `{data}/gcd`. If the limit runs out mid-scan, the issues left are scanned on the
-next run.
+Register an account at comics.org. Then add it to `config.php` as `'gcd' => ['user' => ..., 'password' => ...]`.
+Without an account, the GCD allows only 30 requests an hour, which is about 30 new issues. With an account, it allows
+2,000 a day. The app gets each issue once and keeps it in `{data}/gcd`. If the limit runs out during a scan, the
+scanner scans the remaining issues on the next run.
 
-Only "comic story" sequences are used; covers, adverts and text stories are left out. Issue numbers are matched to
-the GCD's issue numbers as printed, so a series the GCD numbers differently needs an `issues.txt` (see
-[scanning.md](scanning.md)) or a contents file instead.
+The scanner uses only "comic story" sequences. It ignores covers, adverts and text stories. It matches issue numbers
+to the GCD's issue numbers as printed. If the GCD numbers a series differently, use an `issues.txt` (see
+[scanning.md](scanning.md)) or a contents file.
 
-The GCD's data is licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The issue page credits it
-under the expected contents. Keep that credit if you change the templates.
+The GCD's data has the licence [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The issue page credits
+the GCD below the expected contents. Keep that credit if you change the templates.
 
 ## The issue's own contents page
 
-Many anthologies print their own contents near the front: "IN THIS ISSUE", then one heading per story. When no
-contents source knows an issue (or none is set), the scanner reads that page and uses it as the issue's contents
-list. It reads two layouts:
+Many anthologies print their own contents page near the front: "IN THIS ISSUE", then one heading for each story.
+When no contents source knows an issue, or no source is set, the scanner reads that page. It then uses the page as
+the contents list of the issue. When a contents source knows the issue, the scanner still reads the page. It adds the
+stories that the source does not list to the stored contents, so the story list on the site offers them. It does not
+use them to cut the issue. It reads two layouts:
 
-- one heading per story, `SERIES // TITLE`, in capitals. A series the site already has is spelt the site's way; an
-  unknown one is kept as printed.
-- a series name in capitals over each blurb, with no titles. Here only series the site already has are taken, so
-  words like "COVER ART" are not mistaken for stories.
+- One heading for each story, `SERIES // TITLE`, in capitals. If the site already has the series, the scanner uses
+  the site's spelling. It keeps an unknown series as printed.
+- A series name in capitals above each blurb, with no titles. Here the scanner takes only series that the site
+  already has. Thus words like "COVER ART" do not become stories.
 
-It looks at the first six pages for a heading in capitals: `IN THIS ISSUE` or `CONTENTS`, spaced-out lettering
-included. If your title's contents page says something else, give its headings per imprint:
+The scanner looks for a heading in capitals in the first six pages: `IN THIS ISSUE` or `CONTENTS`, also with
+spaced-out letters. If the contents page of your title uses different headings, give them for each imprint:
 
 ```php
 'list_headings' => ['THIS WEEK', 'ALSO INSIDE'],
 ```
 
 Contents pages often print a shorter or older name than your contents source uses ("PATROL" for Star Patrol
-Adventures). Issues that have both a contents page and a contents source teach the scanner these names. A name on
-the page that matched nothing is paired with the one expected series nothing else matched, if the two share a word
-or read alike. Once two issues agree on a pairing, it is used for the issues that only have the page. The pairings
-are kept per issue in `{index}/list_aliases.json`, and a rescan of an issue replaces that issue's pairings.
+Adventures). Issues that have both a contents page and a contents source teach the scanner these names:
 
-Some titles print a one-panel strip on another page, often the contents page. Left alone, the scanner gives it a page
-of its own and takes that page from another story. Name such series per imprint:
+- A name on the page that matches nothing is paired with the one expected series that nothing else matched. This
+  happens only if the two names share a word or are spelt similarly.
+- When two issues agree on a pairing, the scanner uses it for the issues that have only the page.
+
+The scanner keeps the pairings for each issue in `{index}/list_aliases.json`. A new scan of an issue replaces the
+pairings of that issue.
+
+Some titles print a one-panel strip on a different page, often the contents page. Without help, the scanner gives the
+strip its own page and takes that page from a different story. Name such series for each imprint:
 
 ```php
 'panel_stories' => ['Robot Life'],
 ```
 
-Such a story goes on the page that prints its name, or else on the issue's contents page among the first six pages.
-It only takes a page that no other story has. If neither page is found it is left out, and it is not flagged as
-missing. Any pages the first cut gave it, such as a next-issue preview or a house ad, become non-story pages and are
-not flagged.
+The scanner puts such a story on the page that prints its name. If there is no such page, it uses the contents page
+of the issue, in the first six pages. It takes only a page that no other story has. If it finds neither page, it
+leaves the story out and does not flag it as missing. Pages that the first cut gave to the story, for example a
+next-issue preview or a house advert, become non-story pages without a flag.
 
-An issue named this way is flagged "story names read from the issue's own contents page: check them". The review
-queue counts it as minor, so one tap on Looks right confirms it. The flag clears once every story page has been set
-by hand.
+The scanner flags an issue named this way: "story names read from the issue's own contents page: check them". The
+review queue counts this flag as minor, so one tap on Looks right confirms it. The flag clears when a person has set
+every story page by hand.
 
 ## Combining sources
 
-`Combined` trusts its first source and fills gaps from the others: page counts the first leaves out, and stories it
-doesn't list at all (added as optional, so they are placed when found but never reported missing).
-Sources often name one story differently ("Savage" and "Bill Savage", "Book II" and "Book 2"), so a story a later
-source adds is dropped when its name is close to, or shares a distinctive word with, one the first source lists:
-otherwise the two entries would compete for the same pages.
+`Combined` trusts its first source and fills gaps from the others. It adds page counts that the first source does not
+give. It also adds stories that the first source does not list. These stories are optional: the scanner places them
+when it finds them, but never reports them as missing.
+
+Sources often give one story different names ("Patrol" and "Star Patrol", "Book II" and "Book 2"). Thus `Combined`
+drops a story from a later source when its name is close to a name in the first source, or shares a distinctive word
+with it. Otherwise the two entries would compete for the same pages.
 
 ```php
 'contents' => new ComicReader\Contents\Combined(
@@ -87,7 +99,7 @@ otherwise the two entries would compete for the same pages.
 
 ## JSON
 
-An object keyed by issue number. Each issue is a list of stories in printed order:
+An object with issue numbers as keys. Each issue is a list of stories in printed order:
 
 ```json
 {
@@ -103,7 +115,7 @@ An object keyed by issue number. Each issue is a list of stories in printed orde
 
 ## CSV
 
-One row per story per issue, with a header row. Lists are separated with `;`.
+One row for each story in each issue, with a header row. Separate the items of a list with `;`.
 
 ```
 issue,series,title,part,pages,creators
@@ -117,13 +129,13 @@ Use `new ComicReader\Contents\CsvFile(...)`.
 
 | Field | |
 |---|---|
-| `series` | Required. The strip or feature: stories of one series are listed together on the site |
+| `series` | Required. The strip or feature. The site lists the stories of one series together |
 | `title` | The story's title. Leave it empty for a series whose episodes have no titles of their own |
 | `part` | Its episode number in this issue |
-| `pages` | Pages it fills in this issue. The scanner leans on this, so give it when you know it |
-| `creators` | Names that appear in its credits, which help the scanner find its first page |
-| `code` | A short fixed key for the series, if names vary between issues |
-| `first`, `last`, `episodes`, `skip` | The story's whole run: first and last issue, episode count, issues between them it skips. Used to show which episodes are missing from the library, and to work out `part` when it isn't given |
+| `pages` | The number of pages it fills in this issue. The scanner relies on this value, so give it when you know it |
+| `creators` | Names in its credits. They help the scanner find its first page |
+| `code` | A short fixed key for the series, if its name changes between issues |
+| `first`, `last`, `episodes`, `skip` | The whole run of the story: first and last issue, episode count, and the issues between them that it skips. The site uses them to show which episodes are missing from the library. The scanner uses them to calculate `part` when you do not give it |
 
 ## Writing a plug-in
 
@@ -137,8 +149,8 @@ interface Source
 }
 ```
 
-Put it in `plugins/` in the namespace `ComicReader\Plugins` and it loads by itself. For example, contents kept in
-another SQLite database:
+Put it in `plugins/`, in the namespace `ComicReader\Plugins`. The app then loads it automatically. For example, this
+plug-in reads contents from a different SQLite database:
 
 ```php
 <?php
@@ -173,10 +185,10 @@ final class Catalogue implements Source
 'contents' => new ComicReader\Plugins\Catalogue('/srv/catalogue.sqlite'),
 ```
 
-Return `null` for an issue you know nothing about, rather than an empty list: an empty list says the issue holds no
-stories at all.
+For an issue that you know nothing about, return `null`, not an empty list. An empty list means that the issue has
+no stories.
 
-`plugins/Barney.php` is a fuller example. It reads prog pages saved from Barney, the fan-run 2000 AD database, where
-each story is listed with its whole run ("6 episodes (Progs 200 to 221) 93 pages"), and works out the episode
-number and page count for the prog being scanned. It also repairs names that were saved with the wrong text
-encoding, a common problem with older web pages.
+`plugins/Barney.php` is a larger example. It reads issue pages that you saved from a fan-run database. That database
+lists each story with its whole run, for example "6 episodes (issues 200 to 221) 93 pages". The plug-in calculates
+the episode number and page count for the issue that the scanner is scanning. It also repairs names that were saved
+with the wrong text encoding. This is a common problem with older web pages.

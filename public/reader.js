@@ -173,7 +173,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
     update();
     preload();
     hint.hidden = true;
-    if (!keepUi) setUi(false);
+    if (!keepUi && !document.getElementById('edit')?.open) setUi(false); // an editor stepping through pages keeps the panel
   }
 
   // ---- navigation ---------------------------------------------------------------------------------------
@@ -378,7 +378,9 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
       finishSlide();
-      start = { x: e.clientX, y: e.clientY, t: performance.now(), tx, ty, moved: false, multi: false, axis: null };
+      const sw = bw * scale; // which edges the page sits at when the finger lands: only a drag from an edge turns the page
+      start = { x: e.clientX, y: e.clientY, t: performance.now(), tx, ty, moved: false, multi: false, axis: null,
+        atLeft: sw <= W + 1 || tx >= -1, atRight: sw <= W + 1 || tx <= W - sw + 1 };
     } else if (pointers.size === 2) {
       if (slide) settle(false);
       pinch = { dist: gap(), mid: mid(), scale, tx, ty };
@@ -405,11 +407,15 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
     }
     if (!start.moved) return;
     if (overflowX() || overflowY()) {
-      // Pan; whatever the finger pushes past the left/right edge pulls the neighbouring page in.
-      tx = start.tx + dx; ty = start.ty + dy;
+      // Pan. A spread wider than the screen at its fitted size moves faster than the finger, so one easy drag
+      // crosses it (zoomed in, it follows the finger). What the finger pushes past the left/right edge pulls the
+      // neighbouring page in, with some tension: only in a drag that began at that edge, and only past 40 px.
+      const gain = overflowX() && scale <= 1.01 ? 1.8 : 1;
+      tx = start.tx + dx * gain; ty = start.ty + dy;
       const rawX = tx;
       clamp();
-      pullIn(rawX - tx, tx);
+      const over = (rawX - tx) / gain, fromEdge = over < 0 ? start.atRight : start.atLeft;
+      pullIn(fromEdge ? Math.sign(over) * Math.max(0, Math.abs(over) - 40) : 0, tx);
     } else if (start.axis === 'x') {
       pullIn(dx, start.tx);
     }
@@ -435,6 +441,12 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
       const pulled = Math.abs(slide.dir * W - slide.offset), v = Math.abs(dx) / dt;
       const flick = v > 0.4 && pulled > 20 && Math.sign(-dx) === slide.dir;
       settle(pulled > W * 0.25 || flick, v);
+      return;
+    }
+    // Past the last page there is no next page to pull in: a swipe that way opens where to go next.
+    if (!s.multi && s.axis === 'x' && i === pages.length - 1 && s.atRight
+        && (dx < -W * 0.15 || (dx < -20 && -dx / dt > 0.4))) {
+      go(pages.length);
       return;
     }
     if (!s.multi && s.axis === 'y' && !overflowY() && Math.abs(dy) > 50) {
@@ -501,7 +513,7 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   layout();
   sharpen();
   preload();
-  setTimeout(() => { if (i === n - 1) setUi(false); }, 3000); // controls show at first, then get out of the way
+  setTimeout(() => { if (i === n - 1 && !document.getElementById('edit')?.open) setUi(false); }, 3000); // controls show at first, then get out of the way
   // Opened offline from a cached copy of another page of this read: go to the page the address asks for.
   if (wanted >= 1 && wanted <= pages.length && wanted !== n) go(wanted - 1, { keepUi: true, instant: true });
 }

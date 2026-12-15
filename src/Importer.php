@@ -68,7 +68,7 @@ final class Importer
 
     /**
      * Drop stories left with no pages that no contents list names: "other episodes", and titles a scan read and a
-     * later scan reads better ("Hater: 01" is now "Hater"), then series left with no stories. Stories from the
+     * later scan reads better ("Star Patrol: 01" is now "Star Patrol"), then series left with no stories. Stories from the
      * contents lists stay even when empty: they show what's missing. A story an edit's undo could bring back is kept.
      * @return int stories and series removed
      */
@@ -76,7 +76,8 @@ final class Importer
     {
         $arcs = $this->pdo->exec("DELETE FROM arc WHERE number_from IS NULL
                 AND NOT EXISTS (SELECT 1 FROM episode e WHERE e.arc_id = arc.id)
-                AND NOT EXISTS (SELECT 1 FROM edit_log l WHERE l.payload LIKE '%\"arc_id\":' || arc.id || '%')");
+                AND NOT EXISTS (SELECT 1 FROM edit_log l WHERE l.payload LIKE '%\"arc_id\":' || arc.id || ',%'
+                    OR l.payload LIKE '%\"arc_id\":' || arc.id || '}%')"); // 12 must not match 123
         $series = $this->pdo->exec('DELETE FROM series WHERE group_id IS NULL
                 AND NOT EXISTS (SELECT 1 FROM arc WHERE arc.series_id = series.id)
                 AND NOT EXISTS (SELECT 1 FROM arc_alias l WHERE l.series_id = series.id)');
@@ -226,9 +227,9 @@ final class Importer
         }
         // A spread scanned only as two halves (index "pair": the right half's i): the left page shows both, as wide as
         // both at its height (Editor::pair does the same by hand). Manual pages too, as with hiding halves: a page's shape
-        // is not its story, and a verified issue otherwise showed the left half alone (progs 170, 176). Only a spread a
-        // person split ("Split the spread", edit_log unpair) stays apart.
-        // shortcut: a pair the scanner no longer finds stays joined until "Split the spread"; unjoin here if that matters.
+        // is not its story, and a verified issue otherwise showed the left half alone. Only a spread a person split
+        // ("Split the spread", edit_log unpair) stays apart.
+        // Limit: a pair the scanner no longer finds stays joined until someone uses "Split the spread".
         $name = array_column($pages, 'name', 'i');
         foreach ($pages as $p) {
             $right = isset($p['pair']) ? ($ids[$name[$p['pair']] ?? ''] ?? null) : null;
@@ -318,7 +319,18 @@ final class Importer
         if ($alias) {
             return $alias;
         }
-        if (!isset($this->arcIds[$key]) || $story !== null) {
+        if (($story['source'] ?? null) === 'issue list') {
+            // a story the issue's own contents page names: it widens the story's span, sets nothing else
+            $this->stmt('arcWiden', 'INSERT INTO arc(series_id, title, number_from, number_to, episodes, pages, skip, creators)
+                VALUES (?, ?, ?, ?, NULL, NULL, \'[]\', \'[]\')
+                ON CONFLICT(series_id, title) DO UPDATE SET
+                    number_from = min(coalesce(arc.number_from, excluded.number_from), excluded.number_from),
+                    number_to   = max(coalesce(arc.number_to, excluded.number_to), excluded.number_to)
+                WHERE arc.source != \'manual\'')
+                ->execute([$seriesId, $title, $story['first'] ?? null, $story['last'] ?? null]);
+            $this->arcIds[$key] ??= (int) Db::one($this->pdo,
+                'SELECT id FROM arc WHERE series_id = ? AND title = ?', [$seriesId, $title])['id'];
+        } elseif (!isset($this->arcIds[$key]) || $story !== null) {
             $this->stmt('arc', 'INSERT INTO arc(series_id, title, number_from, number_to, episodes, pages, skip, creators)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(series_id, title) DO UPDATE SET

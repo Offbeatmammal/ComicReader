@@ -54,7 +54,7 @@ final class Reviewer
             if (!$this->stopped) {
                 try {
                     $settled = $this->settle($flag, $stories, $result['groups'], $imageDir, $suggestions);
-                } catch (\RuntimeException $e) {
+                } catch (\RuntimeException | \JsonException $e) { // the model down, or a request it could not encode
                     $this->stopped = true;
                     $result['notes'][] = "second pass stopped: {$e->getMessage()}";
                 }
@@ -81,8 +81,8 @@ final class Reviewer
     }
 
     /**
-     * Read where every story run begins and ends, flagged or not: its first and last page, and the page either side
-     * (most cuts people fix had no flag near them). The answers go to the cache; answers() hands them to the
+     * Read where every story run begins and ends, flagged or not: its first and last page, the page either side
+     * (most cuts people fix had no flag near them), and the issue's last three pages. The answers go to the cache; answers() hands them to the
      * Segmenter, which flags what it cannot square with them. $every reads every page instead, for an issue still
      * flagged: where a read disagrees with the cut it is nearly always right about story pages, adverts and starts.
      * @param list<Page> $pages
@@ -101,13 +101,16 @@ final class Reviewer
             [$a, $b] = [$g['pages'][0], end($g['pages'])];
             array_push($want, $a - 1, $a, $b, $b + 1);
         }
+        if (!$every) { // and the last three pages: adverts and promos at the back are often cut into the last story
+            array_push($want, ...array_slice(array_keys($this->byIndex), -3));
+        }
         try {
             foreach (array_unique($want) as $i) {
                 if (isset($this->byIndex[$i]) && $this->byIndex[$i]->unreadable === null) {
                     $this->ask($i, $imageDir);
                 }
             }
-        } catch (\RuntimeException) {
+        } catch (\RuntimeException | \JsonException) {
             $this->stopped = true;
         }
         if ($this->asked) {

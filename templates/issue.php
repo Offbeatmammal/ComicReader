@@ -79,7 +79,7 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
             <td><?= $c['arc_id'] ? '<a href="/arc/' . $c['arc_id'] . '">' . h($c['story']) . '</a>' : h($c['story']) ?></td>
             <td><?= $c['expected'] !== null ? '~' . h($c['expected']) . 'p' : (($c['listed'] ?? false) ? 'listed, no page count' : 'not listed') ?></td>
             <td><?= $c['actual'] ?>p</td>
-            <td><?= $c['ok'] ? '✓' : '✗' ?></td>
+            <td><span aria-hidden="true"><?= $c['ok'] ? '✓' : '✗' ?></span><span class="visually-hidden"><?= $c['ok'] ? 'right' : 'not right' ?></span></td>
             <td><?= $c['arc_id'] ? $tick($arcPages[$c['arc_id']] ?? [], "the pages of {$c['story']}") : '' ?></td>
           </tr>
         <?php endforeach ?>
@@ -128,7 +128,7 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
             <input type="hidden" name="new_title" value="<?= h($s['title']) ?>">
             <a href="#page-<?= $s['from'] ?>">Pages <?= $s['from'] ?>–<?= $s['to'] ?></a>: <strong><?= h($story) ?></strong>
             <?php if ($s['note']): ?><span class="badge"><?= h($s['note']) ?></span><?php endif ?>
-            <button type="submit" data-arm="Move pages <?= $s['from'] ?>–<?= $s['to'] ?> to <?= h($story) ?> (you can undo)">Use this</button>
+            <button type="submit" title="Move pages <?= $s['from'] ?>–<?= $s['to'] ?> to <?= h($story) ?> (you can undo)">Use this</button>
           </form>
         </li>
       <?php endforeach ?>
@@ -176,7 +176,7 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
 <section>
   <h2>Pages</h2>
   <?php if ($canEdit): ?>
-    <p class="hint">Tick pages (shift-click ticks a run), then choose what to do below. Hidden pages are shown here
+    <p class="hint">Tick pages<span class="keys-hint"> (shift-click ticks a run)</span>, then choose what to do below. Hidden pages are shown here
       faded; readers never see them. ✎ marks a page edited by hand.</p>
     <form method="post" action="/edit" class="story-form bulk-edit"
           data-page="<?= $pages[0]['id'] ?? '' ?>">
@@ -205,7 +205,7 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
         <a href="<?= $p['hidden'] || $p['missing'] ? '/img/page/' . $p['id'] : "/read/issue/{$issue['id']}/?at={$p['id']}" ?>"><?= thumb($p, 'Page ' . ($p['pos'] + 1) . ": $tag") ?></a>
         <?php if ($canEdit): ?>
           <label class="check"<?= $story !== null ? ' title="' . h($story) . '"' : '' ?>><input type="checkbox" class="pick" name="page_ids[]" value="<?= $p['id'] ?>">
-            <?= $p['pos'] + 1 ?> · <?= h($tag) ?><?= $p['source'] === 'manual' ? ' ✎' : '' ?></label>
+            <?= $p['pos'] + 1 ?> · <?= h($tag) ?><?= $p['source'] === 'manual' ? '<span aria-hidden="true"> ✎</span><span class="visually-hidden">, edited by hand</span>' : '' ?></label>
           <?php if ($p['hidden']): ?><span class="badge">hidden</span><?php endif ?>
         <?php else: ?>
           <span<?= $story !== null ? ' title="' . h($story) . '"' : '' ?>><?= $p['pos'] + 1 ?> · <?= h($tag) ?></span>
@@ -214,37 +214,66 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
     <?php endforeach ?>
   </ol>
   </div>
-  <?php if ($canEdit): ?>
+  <?php if ($canEdit):
+      $pre = $review['story'] ?? null;
+      if ($pre && !in_array($pre['id'], array_column($stories, 'id'), true)) $stories[] = $pre;
+      // One-tap story buttons: this issue's stories in page order, bordered in their colour on the sheet (a border, as
+      // arm.js relabels a button as plain text), then the rest of the list (expected here, then from the issues either
+      // side), as many as fit in a few rows
+      $arcColour = [];
+      foreach ($pages as $p) {
+          if ($p['arc_id'] !== null && $p['episode_id'] !== null && isset($colours[$p['episode_id']])) $arcColour[(int) $p['arc_id']] ??= $colours[$p['episode_id']];
+      }
+      $byId = array_column($stories, null, 'id');
+      $quick = [];
+      foreach (array_keys($arcColour) as $id) if (isset($byId[$id])) $quick[$id] = $byId[$id];
+      foreach ($stories as $s) $quick[$s['id']] ??= $s;
+      $quick = array_slice($quick, 0, 12, true); ?>
       <div class="bulk-bar">
         <span id="picked" aria-live="polite">None selected</span>
+        <div class="bar-note" role="status"><?php /* edit.js keeps the last edit's message and its Undo here */ ?></div>
         <?php if ($review): // the sheet is long: verify from here once the pages are right, without scrolling back up ?>
-          <button type="submit" form="verify-form" class="bar-verify"><?= $review['queued'] ? 'Mark verified &amp; next' : 'Mark verified' ?></button>
+          <span class="bar-verify">
+            <button type="submit" form="verify-form"><?= $review['queued'] ? 'Mark verified &amp; next' : 'Mark verified' ?></button>
+            <?php if ($review['queued'] && $review['next']): ?><a class="button" href="/issue/<?= $review['next'] ?>?<?= h(http_build_query(['review' => 1] + $rq)) ?>">Skip</a><?php endif ?>
+          </span>
         <?php endif ?>
-        <label>Change them:
+        <?php if ($quick): ?>
+          <div class="story-buttons" role="group" aria-label="Move the ticked pages to">
+            <?php foreach ($quick as $id => $s): ?>
+              <button type="submit" name="do" value="story:<?= $id ?>" class="ep-<?= $arcColour[$id] ?? 'x' ?>" title="Move the ticked pages to <?= h($s['label']) ?> (you can undo)"><?= h($s['label']) ?></button>
+            <?php endforeach ?>
+          </div>
+        <?php endif ?>
+        <span class="kind-buttons" role="group" aria-label="Mark the ticked pages as">
+          <?php foreach (['ad', 'editorial', 'promo', 'scanner'] as $k): ?>
+            <button type="submit" name="do" value="kind:<?= $k ?>" title="Mark the ticked pages as <?= h(ComicReader\PageKind::labels()[$k]) ?>, out of their stories<?= $k === 'scanner' ? ' and hidden from reading' : '' ?> (you can undo)"><?= ['ad' => 'Advert', 'editorial' => 'Editorial', 'promo' => 'Promo', 'scanner' => 'Scanner'][$k] ?></button>
+          <?php endforeach ?>
+        </span>
+        <label><span class="visually-hidden">Change them:</span>
           <select name="action" class="bulk-action">
-            <option value="assign" data-arm="Move the ticked pages to the chosen story (you can undo)">Move to a story</option>
-            <option value="hide" data-arm="Hide the ticked pages from reading (you can undo)">Hide from reading</option>
-            <option value="place" data-arm="Move the ticked pages to read after the page you give (you can undo)">Move after page…</option>
-            <option value="pair" data-arm="Join the two ticked pages as one spread: they read side by side (you can undo)">Join as a spread</option>
+            <option value="assign" data-title="Move the ticked pages to the chosen story (you can undo)">Move to a story</option>
+            <option value="hide" data-title="Hide the ticked pages from reading (you can undo)">Hide from reading</option>
+            <option value="place" data-title="Move the ticked pages to read after the page you give (you can undo)">Move after page…</option>
+            <option value="pair" data-title="Join the two ticked pages as one spread: they read side by side (you can undo)">Join as a spread</option>
             <?php if (array_filter(array_column($pages, 'pair_with'))): ?>
-              <option value="unpair" data-arm="Split the ticked joined spread back into two pages (you can undo)">Split the spread</option>
+              <option value="unpair" data-title="Split the ticked joined spread back into two pages (you can undo)">Split the spread</option>
             <?php endif ?>
             <?php if (array_filter(array_column($pages, 'hidden'))): ?>
-              <option value="show" data-arm="Show the ticked pages when reading again (you can undo)">Show again</option>
+              <option value="show" data-title="Show the ticked pages when reading again (you can undo)">Show again</option>
             <?php endif ?>
             <optgroup label="Not part of a story">
               <?php foreach (ComicReader\PageKind::labels() as $k => $label): ?>
-                <option value="kind:<?= $k ?>" data-arm="Take the ticked pages out of their stories<?= $k === 'scanner' ? ' and hide them from reading' : '' ?> (you can undo)"><?= h($label) ?></option>
+                <option value="kind:<?= $k ?>" data-title="Take the ticked pages out of their stories<?= $k === 'scanner' ? ' and hide them from reading' : '' ?> (you can undo)"><?= h($label) ?></option>
               <?php endforeach ?>
             </optgroup>
           </select>
         </label>
-        <label data-show-for="place" hidden>After page <input type="number" name="after" min="0" max="<?= count($pages) ?>" inputmode="numeric" size="4"></label>
+        <label data-show-for="place" class="after-page">After page <input type="number" name="after" min="0" max="<?= count($pages) ?>" inputmode="numeric" size="4"></label>
         <span class="move-to">
         <label>Story:
           <select name="arc_id" class="story-picker">
             <option value="">Choose a story…</option>
-            <?php $pre = $review['story'] ?? null; if ($pre && !in_array($pre['id'], array_column($stories, 'id'), true)) $stories[] = $pre; ?>
             <?php foreach ($stories as $s): ?><option value="<?= $s['id'] ?>"<?= $pre && $pre['id'] === $s['id'] ? ' selected' : '' ?>><?= h($s['label']) ?></option><?php endforeach ?>
           </select>
         </label>
@@ -255,7 +284,7 @@ $tick = fn(array $pos, string $what) => !$canEdit || !$pos ? '' : '<a class="tic
           <label>Story title <input name="new_title" autocomplete="off" placeholder="blank if it has none"></label>
         </details>
         </span>
-        <button type="submit" class="bulk-apply" data-arm="Move the ticked pages to the chosen story (you can undo)">Apply</button>
+        <button type="submit" class="bulk-apply" title="Move the ticked pages to the chosen story (you can undo)">Apply</button>
       </div>
     </form>
     <script src="/edit.js?v=<?= filemtime(dirname(__DIR__) . '/public/edit.js') ?>" defer></script>

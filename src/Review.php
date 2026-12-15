@@ -106,7 +106,7 @@ final readonly class Review
             return array_values(array_map(fn(array $p) => (int) $p['pos'],
                 array_filter($pages, fn(array $p) => $p['series_code'] === $m[1] && !$p['hidden'])));
         }
-        if (in_array(self::kindOf($flag), ['missing', 'unreadable', 'nobarney', 'listed'], true) || !preg_match('/\bpages? (\d+)(?:-(\d+))?/', $flag, $m)) {
+        if (in_array(self::kindOf($flag), ['missing', 'unreadable', 'listed'], true) || !preg_match('/\bpages? (\d+)(?:-(\d+))?/', $flag, $m)) {
             return [];
         }
         return range((int) $m[1], (int) ($m[2] ?? $m[1]));

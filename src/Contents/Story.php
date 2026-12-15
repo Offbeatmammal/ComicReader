@@ -49,8 +49,8 @@ final readonly class Story
     }
 
     /**
-     * Text that was UTF-8 but was read as Latin-1 or Windows-1252, once or twice over, put back: "SlÃ¡ine" is
-     * Sláine, "â€¦For the Future" is …For the Future. Text that is already right comes back unchanged.
+     * Text that was UTF-8 but was read as Latin-1 or Windows-1252, once or twice over, put back: "CafÃ©" is
+     * Café, "â€¦For the Future" is …For the Future. Text that is already right comes back unchanged.
      */
     public static function repair(string $s): string
     {

@@ -10,7 +10,7 @@ declare(strict_types=1);
 namespace ComicReader;
 
 use ComicReader\Contents\{CsvFile, JsonFile, Story};
-use ComicReader\Scan\{Answer, Archive, IssueList, Learned, Page, PageJudge, Reviewer, Scanner, TextReader, Word};
+use ComicReader\Scan\{Answer, Archive, IssueList, Learned, Logos, Page, PageJudge, Reviewer, Scanner, TextReader, Word};
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 
@@ -243,11 +243,29 @@ $reads = [1 => new Answer('story', true, 'Jungle Girl'), 2 => new Answer('story'
     6 => new Answer('story')];
 $check($cut([]) === '0:1,2 1:3,4,5,6' && $cut($reads) === '1:1,2,3,4 0:5,6',
     'model reads re-cut an issue printed in another order: ' . $cut($reads));
+// a page showing a checked story's logo starts that story there, or on the page before (a splash page)
+$logoPages = array_map(fn(int $i) => new Scan\Page($i, sprintf('p%02d.jpg', $i), 700, 1000, false), range(0, 6));
+Scan\Features::measure($logoPages, $expected);
+$logoCut = fn(array $logos) => array_values(array_filter((new Scan\Segmenter($logoPages, $expected, 1, [], [], [], $logos))
+    ->segment()['groups'], fn(array $g) => $g['story'] === 1))[0]['pages'][0] ?? null;
+$check($logoCut([]) === 3 && in_array($logoCut([5 => 'JUNGLEGIRL']), [4, 5], true),
+    'a logo moves its story\'s start to its page or the page before: ' . $logoCut([5 => 'JUNGLEGIRL']));
 // trusted answers: a page read as an advert leaves its run, and the move is flagged minor
 $adCut = (new Scan\Segmenter($cutPages, $expected, 1, [4 => new Answer('ad')]))->segment();
 $check($cutPages[4]->kind !== 'story' && in_array("page 4 set from the model's read as an advert", $adCut['flags'], true)
     && Review::kindOf($adCut['flags'][0]) === 'model' && Review::inGroup('minor', ['model']),
     'a story page read as an advert leaves its story, flagged minor: ' . json_encode($adCut['flags']));
+// a back cover (a cover read in the last two pages) leaves the last story, and a story never resumes after another
+$backCut = (new Scan\Segmenter($cutPages, $expected, 1, [6 => new Answer('cover')]))->segment();
+$check($cutPages[6]->kind !== 'story' && in_array("page 6 set from the model's read as a back cover", $backCut['flags'], true),
+    'a page read as a cover in an issue\'s last two pages leaves the story: ' . json_encode($backCut['flags']));
+$around = [new Story('Star Patrol', 'The Lost Moon', pages: 4), new Story('Jungle Girl', 'River of Fire', pages: 2)];
+$aroundReads = [1 => new Answer('story', true, 'Star Patrol'), 2 => new Answer('story'), 3 => new Answer('story', true, 'Jungle Girl'),
+    4 => new Answer('story'), 5 => new Answer('story'), 6 => new Answer('story')];
+$aroundCut = (new Scan\Segmenter($cutPages, $around, 1, $aroundReads))->segment();
+$parts = implode(' ', array_map(fn(array $g) => $g['story'] . ':' . implode(',', $g['pages']), $aroundCut['groups']));
+$check($parts === '0:1,2 1:3,4,5,6',
+    'a story does not resume after another: ' . $parts . ' ' . json_encode($aroundCut['flags']));
 // a front cover that is also its story's first page: read as a story start, with the next page not read as one
 $coverCut = (new Scan\Segmenter($cutPages, $expected, 1, [0 => new Answer('cover', true)]))->segment();
 $joined = $cutPages[0]->kind === 'cover' && $cutPages[0]->group !== null && $cutPages[0]->group === $cutPages[1]->group;
@@ -276,9 +294,9 @@ $check((new Story('The Spirit of 76!'))->seriesCode() === 'THESPIRITOF76', 'seri
 $barney = new Plugins\Barney($tmp);
 file_put_contents("$tmp/0005.html", '<h1>CONTENTS</h1><h2><a href="?choice=STARP">Star Patrol</a></h2>'
     . '<p><b>The Lost Moon</b> 4 episodes (Progs 3 to 6) 24 pages<br>Script: Ann Example<br>Art: Bob Example</p>'
-    . '<h2><a href="?choice=SL">SlÃ¡ine</a></h2><p><b>Time Killer</b> 1 episode (Prog 5) 6 pages</p>');
+    . '<h2><a href="?choice=BR">BrÃ¡n</a></h2><p><b>Time Thief</b> 1 episode (Prog 5) 6 pages</p>');
 $b = $barney->stories(5);
-$check($b[0]->part === 3 && $b[0]->pages === 6 && $b[0]->creators === ['Example'] && $b[1]->series === 'Sláine',
+$check($b[0]->part === 3 && $b[0]->pages === 6 && $b[0]->creators === ['Example'] && $b[1]->series === 'Brán',
     'Barney plug-in: episode and pages for this prog, credits, and doubly decoded names repaired');
 
 mkdir("$tmp/gcd");
@@ -312,20 +330,20 @@ $listed = fn(array $s) => new class($s) implements Contents\Source {
     public function __construct(private array $s) {}
     public function stories(int $number): ?array { return $this->s; }
 };
-$both = (new Contents\Combined($listed([new Story('Invasion', 'Disaster 1990'), new Story('M.A.C.H.0', 'M.A.C.H. 0 Book 2'),
-    new Story('Judge Dredd', 'The Judge Child')]), $listed([new Story('Disaster 1990!', pages: 5),
-    new Story('M.A.C.H. Zero', 'M.A.C.H. Zero Book II', pages: 5), new Story('Judge Dredd', 'Another Tale', pages: 6),
-    new Story('Captain Klep', pages: 1)])))->stories(1);
-$check(array_map(fn(Story $s) => [$s->series, $s->pages, $s->optional], $both) === [['Invasion', 5, false], ['M.A.C.H.0', 5, false],
-    ['Judge Dredd', null, false], ['Captain Klep', 1, true]],
+$both = (new Contents\Combined($listed([new Story('Raiders', 'Doomsday 2090'), new Story('T.O.R.Q.0', 'T.O.R.Q. 0 Book 2'),
+    new Story('Marshal Kane', 'The Lost Child')]), $listed([new Story('Doomsday 2090!', pages: 5),
+    new Story('T.O.R.Q. Zero', 'T.O.R.Q. Zero Book II', pages: 5), new Story('Marshal Kane', 'Another Tale', pages: 6),
+    new Story('Captain Zip', pages: 1)])))->stories(1);
+$check(array_map(fn(Story $s) => [$s->series, $s->pages, $s->optional], $both) === [['Raiders', 5, false], ['T.O.R.Q.0', 5, false],
+    ['Marshal Kane', null, false], ['Captain Zip', 1, true]],
     'Combined: names match across sources (a title as a series, numbers as words); a listed series gets no second entry');
-$both = (new Contents\Combined($listed([new Story('Bill Savage', 'Invasion')]),
-    $listed([new Story('Savage', 'Episode 3', pages: 6), new Story('Ro-Busters', pages: 5)])))->stories(1);
-$check(array_map(fn(Story $s) => $s->series, $both) === ['Bill Savage', 'Ro-Busters'],
-    'Combined: a story the first source names differently ("Savage" for "Bill Savage") gets no second entry');
-$both = (new Contents\Combined($listed([new Story('Judge Dredd', 'Apetown')]), $listed([new Story('Judge Dredd', 'Apetown', pages: 15),
-    new Story('Judge Dredd', 'Necropolis', pages: 7), new Story('Judge Dredd', 'Necropolis', pages: 6)])))->stories(1);
-$check(array_map(fn(Story $s) => [$s->title, $s->pages, $s->optional], $both) === [['Apetown', 15, false], ['Necropolis', 13, true]],
+$both = (new Contents\Combined($listed([new Story('Johnny Raven', 'Raiders')]),
+    $listed([new Story('Raven', 'Episode 3', pages: 6), new Story('Tin-Men', pages: 5)])))->stories(1);
+$check(array_map(fn(Story $s) => $s->series, $both) === ['Johnny Raven', 'Tin-Men'],
+    'Combined: a story the first source names differently ("Raven" for "Johnny Raven") gets no second entry');
+$both = (new Contents\Combined($listed([new Story('Marshal Kane', 'Ratville')]), $listed([new Story('Marshal Kane', 'Ratville', pages: 15),
+    new Story('Marshal Kane', 'Deadtown', pages: 7), new Story('Marshal Kane', 'Deadtown', pages: 6)])))->stories(1);
+$check(array_map(fn(Story $s) => [$s->title, $s->pages, $s->optional], $both) === [['Ratville', 15, false], ['Deadtown', 13, true]],
     'Combined: a second story of a listed series is added once the listed one is matched, its parts as one entry');
 
 // ---- import ---------------------------------------------------------------------------------------------------
@@ -391,7 +409,7 @@ $pdo->exec("UPDATE page SET source = 'auto' WHERE issue_id = $issueOne");
 $pdo->exec("UPDATE page SET pair_with = NULL, hidden = 0, spread = 0, w = {$pp[2]['w']} WHERE issue_id = $issueOne");
 $pdo->exec("UPDATE issue SET src_hash = NULL WHERE id = $issueOne");
 $importer->importIssue($imprintOne, $coverSrc);
-// a page scanned out of order (prog 278: a story's first page filed last) reads where it is put; pos keeps the scan order
+// a page scanned out of order (a story's first page filed last) reads where it is put; pos keeps the scan order
 $order = fn(int $issue) => array_map(fn(array $p) => (int) $p['pos'], $lib->issuePages($issueOne));
 $before = $order($issueOne);
 $lastPage = Db::one($pdo, 'SELECT id, pos FROM page WHERE issue_id = ? AND hidden = 0 ORDER BY pos DESC LIMIT 1', [$issueOne]);
@@ -658,9 +676,9 @@ $check(IssueList::read([$cover, $namesOnly], IssueList::HEADINGS, ['Star Patrol'
     'a heading hint finds a contents page that says something else, and names only known series from a list of names');
 // "Tick" on Check pages selects the pages a flag is about
 $check(Review::flagPages('weak boundaries at pages 3-5', []) === [3, 4, 5] && Review::flagPages('page 7 dropped without evidence', []) === [7]
-    && Review::flagPages('DREDD has 8p, expected ~6', [['pos' => 1, 'series_code' => 'DREDD', 'hidden' => 0], ['pos' => 2, 'series_code' => 'DREDD', 'hidden' => 1],
+    && Review::flagPages('KANE has 8p, expected ~6', [['pos' => 1, 'series_code' => 'KANE', 'hidden' => 0], ['pos' => 2, 'series_code' => 'KANE', 'hidden' => 1],
         ['pos' => 4, 'series_code' => 'OTHER', 'hidden' => 0]]) === [1]
-    && Review::flagPages('missing DREDD', []) === [],
+    && Review::flagPages('missing KANE', []) === [],
     'a flag names the pages its Tick link selects');
 $check(minutes(1) === '1 minute' && minutes(12) === '12 minutes' && minutes(90) === '1.5 hours' && minutes(120) === '2 hours',
     'times read the same everywhere: 1 minute, 12 minutes, 1.5 hours');
@@ -679,10 +697,10 @@ $check($learned[1] === [['patrol', 'Star Patrol Adventures']] && IssueList::alia
     && IssueList::aliases($learned) === ['patrol' => 'Star Patrol Adventures']
     && IssueList::read($listOf(3), IssueList::HEADINGS, [], IssueList::aliases($learned))[0]->series === 'Star Patrol Adventures',
     'a name the contents page prints differently is learned once two issues agree, and used where there is only the page');
-$check(IssueList::titleCase(['WHEN', 'A', 'G.I.', 'DIES']) === 'When a G.I. Dies', 'initials stay in capitals');
+$check(IssueList::titleCase(['WHEN', 'A', 'U.F.O.', 'LANDS']) === 'When a U.F.O. Lands', 'initials stay in capitals');
 
 $check(Story::repair('â€¦For the Future') === '…For the Future' && Story::repair('Ã¢â‚¬Â¦For the Future') === '…For the Future'
-    && Story::repair('SlÃƒÂ¡ine') === 'Sláine' && Story::repair('Café “quoted” €5') === 'Café “quoted” €5'
+    && Story::repair('BrÃƒÂ¡n') === 'Brán' && Story::repair('Café “quoted” €5') === 'Café “quoted” €5'
     && Story::fromArray(['series' => 'CafÃ©', 'title' => 'An Eyeâ€¦'])->title === 'An Eye…',
     'text read as Latin-1 or Windows-1252, once or twice over, is put back; good text is left alone');
 Numbering::register('Vol', 'volume');
@@ -698,28 +716,33 @@ $check(Review::describe('weak boundaries at pages 7-11') === 'unclear story boun
     && Review::describe('STARP has 1p, expected ~5', ['STARP' => 'Star Patrol']) === 'Star Patrol has 1 page, expected about 5',
     'scanner flags read as plain words, pages counted from 1');
 
-// What people fixed teaches the next issues: a story's last checked length, its title-page words, scanner pages
-$learn = new Learned(['STARPATROL|' => [40 => 7, 41 => 9]],
-    [40 => [['STARPATROL', ['PATR0L', 'LOST']]], 41 => [['STARPATROL', ['PATR0L']]], 42 => [['STARPATROL', ['PATR0L', 'MOON']]],
-     43 => [['JUNGLEGIRL', ['PATR0L']]], 44 => [['OTHER', ['MOON', 'LOST']], ['THIRD', ['MOON']]]]);
+// What people fixed teaches the next issues: a story's last checked length, scanner pages, adverts
+$learn = new Learned(['STARPATROL|' => [40 => 7, 41 => 9]], numbers: range(30, 60));
 $sp = new Story('Star Patrol');
-$check($learn->lengths([$sp, new Story('Star Patrol', pages: 5)], 42) === [0 => 9] && $learn->lengths([$sp], 46) === [],
-    'a story with no page count is expected as long as its last checked episode, within 4 issues');
-$check(($learn->titleWords(42)['STARPATROL'] ?? []) === ['PATR0L'] && $learn->titleWords(41)['STARPATROL'] === ['PATR0L']
-    && !isset($learn->titleWords(42)['JUNGLEGIRL']),
-    'title-page words are learned from 2 or more checked starts, leaving the issue itself out');
+$check($learn->lengths([$sp, new Story('Star Patrol', pages: 5)], 42) === [0 => 9] && $learn->lengths([$sp], 46) === []
+    && (new Learned(['STARPATROL|' => [41 => 9]], numbers: [40, 41, 50]))->lengths([$sp], 50) === [0 => 9],
+    'a story with no page count is expected as long as its last checked episode, within 4 issues the library has');
 $tagFile = sys_get_temp_dir() . '/cr-tag-' . getmypid() . '.jpg';
 $img = imagecreatetruecolor(48, 64);
 imagefilledrectangle($img, 0, 0, 23, 63, imagecolorallocate($img, 250, 250, 250));
 imagejpeg($img, $tagFile, 90);
 $tag = Learned::grey($tagFile);
-$check((new Learned(tags: [$tag]))->isTag($tagFile) && !(new Learned())->isTag($tagFile)
-    && !(new Learned(tags: [array_map(fn(int $v) => 255 - $v, $tag)]))->isTag($tagFile),
+$check((new Learned(tags: [$tag]))->isTag($tag) && !(new Learned())->isTag($tag)
+    && !(new Learned(tags: [array_map(fn(int $v) => 255 - $v, $tag)]))->isTag($tag),
     'a page that looks just like a marked scanner page is one');
-$ads = new Learned(ads: [50 => [[30, $tag]]]);
-$check($ads->seenAd(55, $tagFile) === [50, 30] && $ads->seenAd(50, $tagFile) === null && $ads->seenAd(59, $tagFile) === null
-    && $ads->signature(55) === '50:30' && $ads->signature(70) === '',
+$ads = new Learned(ads: [50 => [[30, $tag]]], numbers: range(40, 70));
+$check($ads->seenAd(55, $tag) === [50, 30] && $ads->seenAd(50, $tag) === null && $ads->seenAd(59, $tag) === null
+    && $ads->signature(55) === '50:30' && $ads->signature(70) === ''
+    && (new Learned(ads: [50 => [[30, $tag]]], numbers: [50, 100]))->seenAd(80, $tag) === [50, 30],
     'a page that looks just like an advert marked up to 8 issues away is one; its own issue and farther ones are not');
+$st = fn(int $n, int $ep) => ['STARP', 'Star Patrol', 'The Lost Moon', $ep, "/t/$n.jpg"];
+$logos = new Learned(numbers: range(40, 70), starts: [41 => [$st(41, 1)], 47 => [$st(47, 7)], 48 => [$st(48, 8)],
+    49 => [$st(49, 9), ['JUNG', 'Jungle Girl', '', null, '/t/49b.jpg']], 50 => [$st(50, 10)]]);
+$check(array_column($logos->logoRefs(50), 4) === ['/t/49.jpg', '/t/49b.jpg', '/t/48.jpg', '/t/47.jpg']
+    && $logos->logoRefs(50)[0][3] === 10 && $logos->logoRefs(51)[0][3] === 11 && $logos->logoRefs(60) === []
+    && $logos->signature(50) === '' && str_starts_with($logos->signature(50, true), '|logos:')
+    && Logos::wanted(['unknown story at pages 3-8']) && !Logos::wanted(['weak boundaries at pages 3-8']),
+    'logos compare the newest 3 checked starts of each series in the 8 issues before, episodes moved on');
 $check(Review::kindOf('second look: page 3 looks like the advert on page 30 of issue 50') === 'second'
     && Review::kindOf('page 4 read as ad, kept in a story') === 'read', 'second-look and read flags recognised');
 unlink($tagFile);

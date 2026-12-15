@@ -60,11 +60,11 @@ final readonly class Images
         $tag = sprintf('%d-%s-%s-%s', $page['id'], $width ?? 'o', $page['issue_size'], $page['issue_mtime'])
             . (isset($page['pair_entry']) ? '-j' . $page['pair_with'] : '');
         $dir = "{$this->config->data}/cache/$bucket";
-        $cached = glob("$dir/$tag.*")[0] ?? null;
+        $cached = array_find(array_map(fn(string $e) => "$dir/$tag.$e", ['jpg', 'png', 'webp', 'gif']), fn(string $f) => is_file($f));
         if ($cached === null) {
             [$bytes, $type] = $this->render(isset($page['pair_entry']) ? $this->joined($page) : $this->extract($page), $width);
             $cached = "$dir/$tag." . self::extension($type);
-            $this->writeAtomic($cached, $bytes);
+            self::writeAtomic($cached, $bytes);
         } else {
             touch($cached); // LRU: bin/vacuum.php deletes the least recently used files first
         }
@@ -162,7 +162,8 @@ final readonly class Images
         readfile($path);
     }
 
-    private function writeAtomic(string $path, string $bytes): void
+    /** Write through a uniquely named temporary file, so readers and other writers never see half a file. */
+    public static function writeAtomic(string $path, string $bytes): void
     {
         if (!is_dir(dirname($path))) {
             mkdir(dirname($path), 0775, true);

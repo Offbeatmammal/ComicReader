@@ -20,6 +20,8 @@ final class Gcd implements Source
     private const float GAP = 2.5; // seconds between requests, inside the 25-a-minute limit
 
     private static float $lastRequest = 0.0;
+    /** @var array<int, ?string>|null issue number => GCD issue id, read from the series once per instance */
+    private ?array $issueIds = null;
 
     public function __construct(
         private readonly int $series,
@@ -30,12 +32,21 @@ final class Gcd implements Source
 
     public function stories(int $number): ?array
     {
-        $series = $this->get("/series/{$this->series}/", "series-{$this->series}.json", self::SERIES_DAYS);
-        $at = array_find_key($series['issue_descriptors'] ?? [], fn(string $d) => self::numberOf($d) === $number);
-        if ($at === null || !preg_match('#/issue/(\d+)/#', (string) ($series['active_issues'][$at] ?? ''), $m)) {
+        if ($this->issueIds === null) {
+            $series = $this->get("/series/{$this->series}/", "series-{$this->series}.json", self::SERIES_DAYS);
+            $this->issueIds = [];
+            foreach ($series['issue_descriptors'] ?? [] as $at => $d) {
+                $n = self::numberOf((string) $d);
+                if ($n !== null && !array_key_exists($n, $this->issueIds)) { // the first descriptor with a number names it
+                    $this->issueIds[$n] = preg_match('#/issue/(\d+)/#', (string) ($series['active_issues'][$at] ?? ''), $m) ? $m[1] : null;
+                }
+            }
+        }
+        $id = $this->issueIds[$number] ?? null;
+        if ($id === null) {
             return null;
         }
-        $issue = $this->get("/issue/{$m[1]}/", "issue-{$m[1]}.json");
+        $issue = $this->get("/issue/$id/", "issue-$id.json");
         $stories = [];
         foreach ($issue['story_set'] ?? [] as $s) {
             if (($s['type'] ?? '') !== 'comic story') {
@@ -51,7 +62,7 @@ final class Gcd implements Source
                 title: Story::repair($feature !== '' ? $title : ''),
                 pages: is_numeric($s['page_count'] ?? null) && (float) $s['page_count'] > 0 ? (int) round((float) $s['page_count']) : null,
                 creators: self::names([$s['script'] ?? '', $s['pencils'] ?? '', $s['inks'] ?? '']),
-                source: "https://www.comics.org/issue/{$m[1]}/",
+                source: "https://www.comics.org/issue/$id/",
             );
         }
         return $stories ?: null;

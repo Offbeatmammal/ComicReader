@@ -152,7 +152,9 @@ final class IssueList
                 }
                 $name = self::titleCase($series);
             }
-            $out[] = new Story($name, self::titleCase($title));
+            $title = self::titleCase($title);
+            // "Part Five" is an episode, not a story title
+            $out[] = new Story($name, preg_match('/^(part|chapter|episode)\W+\w+$/i', $title) ? '' : $title);
         }
         return $out;
     }

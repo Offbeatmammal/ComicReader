@@ -21,8 +21,10 @@ final class AltPages
     /** The other copy must have this many times the pixels to be worth showing instead. */
     public const float MIN_GAIN = 1.15;
 
-    /** @var array<int, ?list<int>> page id => grey thumbnail */
+    /** @var array<int, ?string> page id => grey thumbnail, one byte a pixel (pack('C*')) */
     private array $grey = [];
+    /** @var array<int, list<array<string, mixed>>> arc id => its pages (pages()) */
+    private array $arcPages = [];
     /** @var array<int, array{0: bool, 1: bool}> page id => [in colour (not black on yellowed paper), greyscale] */
     private array $colour = [];
 
@@ -50,10 +52,11 @@ final class AltPages
             if (!$pa || !$pb) {
                 continue;
             }
+            [$ga, $gb] = [array_map($this->greyOf(...), $pa), array_map($this->greyOf(...), $pb)];
             $d = [];
-            foreach ($pa as $x => $p) {
-                foreach ($pb as $y => $q) {
-                    $d[$x][$y] = self::diff($this->greyOf($p), $this->greyOf($q));
+            foreach ($ga as $x => $p) {
+                foreach ($gb as $y => $q) {
+                    $d[$x][$y] = self::diff($p, $q);
                 }
             }
             $picked = self::pick($d);
@@ -148,7 +151,7 @@ final class AltPages
     /** @return list<array<string, mixed>> a story's single story pages in reading order, as Library::page() gives them */
     private function pages(int $arcId): array
     {
-        return Db::all($this->pdo, "SELECT p.*, i.number, i.imprint_id, i.file, i.size AS issue_size, i.mtime AS issue_mtime,
+        return $this->arcPages[$arcId] ??= Db::all($this->pdo, "SELECT p.*, i.number, i.imprint_id, i.file, i.size AS issue_size, i.mtime AS issue_mtime,
                 m.code AS imprint_code
             FROM episode e JOIN episode_page ep ON ep.episode_id = e.id JOIN page p ON p.id = ep.page_id
             JOIN issue i ON i.id = e.issue_id JOIN imprint m ON m.id = i.imprint_id
@@ -161,9 +164,16 @@ final class AltPages
     private function greyOf(array $page): ?array
     {
         $id = (int) $page['id'];
-        if (array_key_exists($id, $this->grey)) {
-            return $this->grey[$id];
+        if (!array_key_exists($id, $this->grey)) {
+            $this->grey[$id] = $this->equalised($page);
         }
+        return $this->grey[$id] === null ? null : array_values(unpack('C*', $this->grey[$id]));
+    }
+
+    /** greyOf() worked out, packed one byte a pixel. */
+    private function equalised(array $page): ?string
+    {
+        $id = (int) $page['id'];
         try {
             $src = @imagecreatefromstring((string) file_get_contents($this->images->thumbFile($page)));
         } catch (\Throwable) {
@@ -174,7 +184,7 @@ final class AltPages
         }
         $small = $src === false ? false : imagescale($src, 24, 32, IMG_BILINEAR_FIXED);
         if ($small === false) {
-            return $this->grey[$id] = null;
+            return null;
         }
         $v = [];
         $vivid = $chroma = 0;
@@ -192,6 +202,6 @@ final class AltPages
         sort($sorted);
         $rank = array_flip(array_reverse($sorted, true)); // grey level => its first position in sorted order
         $n = count($v) - 1;
-        return $this->grey[$id] = array_map(fn(int $g) => intdiv($rank[$g] * 255, $n), $v);
+        return pack('C*', ...array_map(fn(int $g) => intdiv($rank[$g] * 255, $n), $v));
     }
 }

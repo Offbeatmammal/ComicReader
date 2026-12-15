@@ -21,6 +21,11 @@ use ComicReader\Scan\Scanner;
 require dirname(__DIR__) . '/src/bootstrap.php';
 
 $config = boot();
+$lock = fopen($config->data . '/scan.lock', 'c'); // two scans at once would write the same index files
+if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
+    fwrite(STDERR, "Another scan is running.\n");
+    exit(1);
+}
 $options = getopt('v', ['force', 'only:', 'no-model', 'no-import'], $rest);
 $codes = array_slice($argv, $rest);
 $log = static fn(string $m) => print("$m\n");

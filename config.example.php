@@ -82,4 +82,6 @@ return [
 
     // External programs, if they are not on the PATH.
     // 'bsdtar' => '/usr/bin/bsdtar', 'tesseract' => '/usr/bin/tesseract', 'pdftoppm' => '/usr/bin/pdftoppm',
+    // Python 3 with OpenCV, for naming stories from their series logos (optional). '' turns this off.
+    // 'python' => '/usr/bin/python3',
 ];

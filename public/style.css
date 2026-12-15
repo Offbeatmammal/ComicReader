@@ -10,7 +10,7 @@
   --pin: #b45309;   /* bookmark star: 4.5:1 on cards in both themes */
   --ep0: #2563eb; --ep1: #db2777; --ep2: #059669; --ep3: #d97706;
   --ep4: #7c3aed; --ep5: #0891b2; --ep6: #dc2626; --ep7: #65a30d;
-  --other: #9ca3af;
+  --other: #868d98; /* 3:1 on the background: the bar over a page in no story must still show */
   --ok: #15803d;
   --bad: #b91c1c;
   color-scheme: light dark;
@@ -138,18 +138,35 @@ button:hover, .button:hover { border-color: var(--link); }
 .bulk-bar label, .edit-panel label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .3rem; max-width: 100%; }
 .bulk-bar select, .edit-panel select, .bulk-bar input, .edit-panel input { max-width: 100%; min-width: 0; }
 /* edit.js: until a page is ticked, the bar is one line saying so (without JavaScript every control stays) */
-.bulk-bar.idle > :not(#picked):not(.bar-verify) { display: none; }
+.bulk-bar.idle > :not(#picked):not(.bar-verify):not(.bar-note) { display: none; }
 .bulk-bar:not(.idle) .bar-verify { display: none; } /* while pages are ticked the bar is for changing them */
-.bulk-bar .bar-verify { margin-left: auto; }
+.bulk-bar .bar-verify { margin-left: auto; display: inline-flex; gap: .5rem; }
+/* First line: what is ticked, the last edit with its Undo, and verify; the story buttons start a line of their own */
+.bulk-bar > #picked, .bulk-bar > .bar-note, .bulk-bar > .bulk-toggle, .bulk-bar > .bar-verify { order: -4; }
+.bulk-bar .bar-note { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; color: var(--muted); font-size: .9rem; }
+.bulk-bar .story-buttons { order: -3; flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: .5rem; }
+.bulk-bar .story-buttons button { text-align: left; border-left-width: 6px; } /* .ep-N colours it as its pages on the sheet */
+.bulk-bar .kind-buttons { display: inline-flex; flex-wrap: wrap; gap: .5rem; }
+/* One row of story buttons, swiped sideways when there are more than fit: the bar's height never depends on them */
+.bulk-bar .story-buttons { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; }
+.bulk-bar .story-buttons button { flex: 0 0 auto; white-space: nowrap; max-width: 22rem; overflow: hidden; text-overflow: ellipsis; }
+.bulk-bar.compact:not(.picking) .move-to { display: none; }
+.bulk-bar .other-story[aria-expanded="true"] { border-color: var(--link); color: var(--link); }
+/* edit.js: "Tick 5–9" floats above the bar, so offering it never moves the bar's buttons */
+.range-chip { position: absolute; bottom: calc(100% + .5rem); right: 16px; border-color: var(--link); color: var(--link);
+  font-weight: 600; background: var(--card); box-shadow: 0 4px 16px rgb(0 0 0 / .2); }
+.story-results { display: flex; flex-wrap: wrap; gap: .5rem; flex: 1 1 100%; max-height: 12rem; overflow-y: auto; }
+.story-results:empty { display: none; }
+.story-results button[aria-pressed="true"] { border-color: var(--link); color: var(--link); font-weight: 600; }
+.story-results button { text-align: left; }
 .bulk-toggle { display: none; }
 @media (max-width: 40rem) {
   .bulk-bar:not(.idle) .bulk-toggle { display: inline-block; }
-  .bulk-bar:not(.idle):not(.open) > :not(#picked):not(.bulk-toggle) { display: none; }
+  .bulk-bar:not(.idle):not(.open) > :not(#picked):not(.bulk-toggle):not(.bar-note):not(.range-chip) { display: none; }
 }
 .bulk-bar .move-to { display: flex; flex-wrap: wrap; gap: .5rem; flex: 1 1 100%; min-width: 0; } /* long story names wrap, never widen the page */
-/* The story row sits above the row with the action list and Apply: the bar is pinned to the bottom, so showing or
-   hiding the story row (changing the action) grows the bar upwards and never moves Apply */
-.bulk-bar .move-to { order: -1; }
+/* The story row sits above the row with the action list and Apply, always shown (dimmed unless moving to a story) */
+.bulk-bar .move-to { order: -2; }
 .bulk-bar .move-to label { min-width: 0; }
 /* The classifying controls: one look for lists, search and fields, matching the buttons; labels quiet beside them */
 .bulk-bar label { color: var(--muted); font-size: .9rem; }
@@ -163,6 +180,10 @@ button:hover, .button:hover { border-color: var(--link); }
 .bulk-bar .new-story summary::-webkit-details-marker { display: none; }
 .bulk-bar .new-story summary::before { content: "+\00a0"; }
 .bulk-bar .new-story[open] summary { border-style: solid; border-color: var(--link); }
+/* edit.js dims the controls the chosen action doesn't use; they stay in place (and touching one picks its action) */
+.bulk-bar .inactive { opacity: .45; }
+.bulk-bar .bulk-action { width: 12rem; } /* a fixed width: changing the action never shifts After page or Apply */
+.bulk-bar .after-page input { width: 4rem; }
 .bulk-bar .bulk-apply { border-color: var(--link); color: var(--link); font-weight: 600; padding-inline: 1.2rem; }
 .bulk-bar .bulk-apply.armed { color: var(--bg); }
 /* An editor's "Rename or merge" on a story page: closed, a quiet link; open, the fields in one row */
@@ -407,6 +428,7 @@ p.muted { color: var(--muted); }
 .reader-end-dialog .button.primary { background: #9cc4ff; color: #000; border-color: #9cc4ff; font-weight: 600; }
 .reader-end-dialog form { margin-top: .5rem; }
 .reader-bar a.at-end { visibility: hidden; } /* kept for edge taps and the arrow key; the end box shows the choice */
+
 /* magnify.js on touch: a Check pages thumbnail opened large; tap to zoom, drag to pan */
 .zoom { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
   background: #000; color: #fff; display: none; flex-direction: column; }

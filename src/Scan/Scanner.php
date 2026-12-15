@@ -8,6 +8,8 @@ use ComicReader\Config;
 use ComicReader\Db;
 use ComicReader\Images;
 use ComicReader\Contents\Story;
+use ComicReader\Contents\Combined;
+use ComicReader\Contents\Source;
 use ComicReader\Imprint;
 
 /**
@@ -20,9 +22,12 @@ use ComicReader\Imprint;
 final class Scanner
 {
     private const int THUMB_WIDTH = 240;
+    private const int HALF_DIFF = 22; // of 255 at 24x32 grey: a spread's scanned half differs by less (markHalves())
 
     /** @var callable(string): void */
     private $log;
+    private ?string $version = null;
+    private float $progressAt = 0.0;
 
     public function __construct(
         private readonly Imprint $imprint,
@@ -37,6 +42,8 @@ final class Scanner
         private readonly array $knownSeries = [],
         /** what people fixed by hand on the site: story lengths, title-page words, scanner pages */
         private readonly Learned $learned = new Learned(),
+        /** story names from series logos (optional: needs OpenCV) */
+        private readonly ?Logos $logos = null,
     ) {
         $this->log = $log ?? static fn(string $m) => null;
     }
@@ -60,7 +67,8 @@ final class Scanner
             [$known, $learned] = [[], new Learned()];
         }
         return new self($imprint, new Archive($config->bsdtar, $config->pdftoppm),
-            new Tesseract($config->tesseract, $config->ocrLanguage), $judge, $prompt, $log, $ollama($o['fallback'] ?? null), $known, $learned);
+            new Tesseract($config->tesseract, $config->ocrLanguage), $judge, $prompt, $log, $ollama($o['fallback'] ?? null), $known, $learned,
+            Logos::open($config->python));
     }
 
     /**
@@ -69,7 +77,7 @@ final class Scanner
      */
     public function run(bool $force = false, ?array $only = null): array
     {
-        $files = self::files($this->imprint);
+        $files = self::files($this->imprint, $this->log);
         if ($only !== null) {
             $files = array_intersect_key($files, array_flip($only));
         }
@@ -104,10 +112,12 @@ final class Scanner
 
     /**
      * The issues in the library: issue number => path relative to the library folder. Numbers come from the file
-     * names (the last number outside brackets), or from lines "file name = number" in {index}/issues.txt.
+     * names (the last number outside brackets), or from lines "file name = number" in {index}/issues.txt. Of two
+     * files with one number the first by path is kept, and the other is logged.
+     * @param (callable(string): void)|null $log
      * @return array<int, string>
      */
-    public static function files(Imprint $imprint): array
+    public static function files(Imprint $imprint, ?callable $log = null): array
     {
         $root = $imprint->library;
         if (!is_dir($root)) {
@@ -119,14 +129,23 @@ final class Scanner
                 $fixed[$m[1]] = (int) $m[2];
             }
         }
-        $files = [];
+        $paths = [];
         foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS)) as $f) {
-            if (!in_array(strtolower($f->getExtension()), Archive::EXTENSIONS, true) || str_starts_with($f->getFilename(), '.')) {
+            if (in_array(strtolower($f->getExtension()), Archive::EXTENSIONS, true) && !str_starts_with($f->getFilename(), '.')) {
+                $paths[] = substr($f->getPathname(), strlen($root) + 1);
+            }
+        }
+        sort($paths, SORT_STRING); // the directory's own order varies, and decides which of two files wins
+        $files = [];
+        foreach ($paths as $path) {
+            $number = $fixed[basename($path)] ?? self::numberOf(basename($path), $imprint->numbering);
+            if ($number === null) {
                 continue;
             }
-            $number = $fixed[$f->getFilename()] ?? self::numberOf($f->getFilename(), $imprint->numbering);
-            if ($number !== null) {
-                $files[$number] ??= substr($f->getPathname(), strlen($root) + 1);
+            if (isset($files[$number])) {
+                ($log ?? static fn() => null)("$path: issue $number is already {$files[$number]}, skipped");
+            } else {
+                $files[$number] = $path;
             }
         }
         ksort($files);
@@ -173,14 +192,15 @@ final class Scanner
         $path = $this->imprint->library . '/' . $file;
         return !is_array($old) || $old['file'] !== $file || $old['size'] !== filesize($path)
             || $old['mtime'] !== filemtime($path) || ($old['version'] ?? '') !== $this->version()
-            || ($old['learned'] ?? '') !== $this->learned->signature($number); // adverts marked nearby since
+            || ($old['learned'] ?? '') !== $this->learned->signature($number, // adverts marked nearby since, and logos
+                str_contains($old['learned'] ?? '', '|logos:') || $this->logos !== null && Logos::wanted($old['flags'] ?? []));
     }
 
     /** Changes with the scanner's code and the prompt, so changing either re-classifies every issue. */
     public function version(): string
     {
-        $code = implode('', array_map('file_get_contents', glob(__DIR__ . '/*.php') ?: []));
-        return substr(sha1($code . ($this->judge?->model() ?? '') . $this->prompt), 0, 12);
+        return $this->version ??= substr(sha1(implode('', array_map('file_get_contents', glob(__DIR__ . '/*.php') ?: []))
+            . ($this->judge?->model() ?? '') . $this->prompt), 0, 12);
     }
 
     /** Scan one issue and write its index file. */
@@ -193,26 +213,39 @@ final class Scanner
             $pages = $this->read($number, $file, $path, $dir);
             $stories = $this->imprint->contents?->stories($number);
             $many = $this->imprint->stories === 'many';
-            $listed = [];
+            [$listed, $named] = [[], null];
             $headings = [...IssueList::HEADINGS, ...$this->imprint->listHeadings];
-            if ($many && !$stories) { // no contents source knows it: the issue's own contents page, if it has one
-                $listed = IssueList::read($pages, $headings, $this->knownSeries, IssueList::aliases($this->listAliases($number)));
-                $stories = $listed ?: $stories;
-            } elseif ($many) { // both: learn what the page calls each series, for the issues that have only the page
-                $this->listAliases($number, IssueList::learn($pages, $headings, $stories));
+            $onlyList = $many && !$stories;
+            if ($many) { // the issue's own contents page adds what the contents sources lack (cumulative), or is all there is
+                if ($stories) { // learn what the page calls each series, for the issues that have only the page
+                    $this->listAliases($number, IssueList::learn($pages, $headings, $stories));
+                }
+                // each names only this issue: the importer widens a story's span with it, never sets it
+                $listed = array_map(fn(Story $s) => Story::fromArray(['first' => $number, 'last' => $number, 'source' => 'issue list']
+                    + $s->toArray()), IssueList::read($pages, $headings, $this->knownSeries, IssueList::aliases($this->listAliases($number))));
+                // beside a contents source the list only names stories for the site's story list; the cut uses the
+                // source's stories alone
+                $named = $listed && $stories ? (new Combined(self::fixed($stories), self::fixed($listed)))->stories($number) : null;
+                $stories = $stories ?: ($listed ?: $stories);
             }
             $expected = $many ? $stories ?? [] : [$stories[0] ?? self::storyFromName($file)];
-            $titleWords = Learned::USE_TITLE_WORDS ? $this->learned->titleWords($number) : [];
             $panels = $many ? $this->panels($pages, $expected, $headings) : [];
             $lengths = $this->learned->lengths($expected, $number);
-            $cut = function (array $reads) use ($pages, $expected, $number, $many, $stories, $listed, $titleWords, $lengths, $panels): array {
-                Features::measure($pages, $expected, $titleWords);
-                $segmenter = new Segmenter($pages, $expected, $number, $reads, $lengths, $panels);
+            // logos as start evidence: for issues still to check (last scan flagged, or none yet), as every page is
+            // compared; once used, always, or a clean cut would lose them on its next scan and flip back
+            $old = json_decode((string) @file_get_contents($this->path('issues', $number, 'json')), true);
+            $starts = $this->logos !== null && $many && (!is_array($old) || $old['flags'] || str_contains($old['learned'] ?? '', '|logos:'))
+                && ($refs = $this->learned->logoRefs($number))
+                ? $this->logos->hits($refs, array_combine(array_map(fn(Page $p) => $p->index, $pages),
+                    array_map(fn(Page $p) => $this->thumbPath($number, $p->index), $pages))) : null;
+            $cut = function (array $reads) use ($pages, $expected, $number, $many, $stories, $listed, $onlyList, $lengths, $panels, $starts): array {
+                Features::measure($pages, $expected);
+                $segmenter = new Segmenter($pages, $expected, $number, $reads, $lengths, $panels, $starts ?? []);
                 $result = $many ? $segmenter->segment() : $segmenter->singleStory();
                 if ($many && $stories === null && $this->imprint->contents !== null) {
                     $result['flags'][] = 'no contents list';
                 }
-                if ($listed) { // read from the page, so worth a look; one tap confirms it on the site
+                if ($listed && $onlyList) { // read from the page, so worth a look; one tap confirms it on the site
                     $result['flags'][] = IssueList::FLAG;
                     $result['notes'][] = 'contents from the issue’s own list: ' . implode(', ', array_map(
                         fn(Story $s) => $s->series . ($s->title !== '' ? " // {$s->title}" : ''), $listed));
@@ -273,26 +306,31 @@ final class Scanner
         } finally {
             self::remove($dir);
         }
+        $logos = $starts !== null || $this->logos !== null && $many && Logos::wanted($result['flags']);
+        if ($logos && Logos::wanted($result['flags']) && ($refs = $this->learned->logoRefs($number))) {
+            $result['notes'] = [...$result['notes'], ...$this->logos->apply($result, $expected, $refs,
+                fn(int $i) => $this->thumbPath($number, $i))];
+        }
         $suggestionFile = $this->path('suggestions', $number, 'txt');
         if ($suggestions) {
-            self::write($suggestionFile, implode("\n", $suggestions) . "\n");
+            Images::writeAtomic($suggestionFile, implode("\n", $suggestions) . "\n");
         } elseif (is_file($suggestionFile)) {
             unlink($suggestionFile);
         }
         $issue = [
             'number' => $number, 'file' => $file, 'size' => filesize($path), 'mtime' => filemtime($path),
-            'version' => $version, 'learned' => $this->learned->signature($number), 'status' => $result['flags'] ? 'review' : 'auto',
+            'version' => $version, 'learned' => $this->learned->signature($number, $logos), 'status' => $result['flags'] ? 'review' : 'auto',
             'flags' => array_values($result['flags']), 'notes' => $result['notes'],
-            'contents' => $stories === null ? null : array_map(fn(Story $s) => $s->toArray(), $stories),
+            'contents' => ($named ?? $stories) === null ? null : array_map(fn(Story $s) => $s->toArray(), $named ?? $stories),
             'pages' => array_map(fn(Page $p) => $this->pageRow($p, $expected, $result['groups']), $pages),
         ];
-        self::write($this->path('issues', $number, 'json'), json_encode($issue, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        Images::writeAtomic($this->path('issues', $number, 'json'), json_encode($issue, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         return $issue;
     }
 
     /**
      * Unpack, measure, thumbnail and OCR every page. OCR is kept per issue, keyed by page name, and thrown away
-     * when the file changes.
+     * with the thumbnails when the file changes.
      * @return list<Page>
      */
     private function read(int $number, string $file, string $path, string $dir): array
@@ -302,6 +340,7 @@ final class Scanner
         $source = [$file, filesize($path)];
         if (!is_array($cache) || $cache['source'] !== $source) {
             $cache = ['source' => $source, 'pages' => []];
+            array_map('unlink', glob(dirname($this->thumbPath($number, 0)) . '/*') ?: []); // another file's pages
         }
         $pages = [];
         foreach ($this->archive->unpack($path, $dir) as $i => $name) {
@@ -319,13 +358,37 @@ final class Scanner
             $page->words = array_map(Word::fromArray(...), $cache['pages'][$name]);
             $pages[] = $page;
         }
-        self::write($cacheFile, json_encode($cache, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-        $this->markHalves($number, $pages);
-        foreach ($pages as $p) { // a scan group's credit page people have marked before, whatever this file is called
-            $p->tagImage = $this->learned->isTag($this->thumbPath($number, $p->index));
-            $p->seenAd = $this->learned->seenAd($number, $this->thumbPath($number, $p->index)); // and an advert
+        Images::writeAtomic($cacheFile, json_encode($cache, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $thumbs = $this->thumbs($number, $pages);
+        $this->markHalves($pages, $thumbs);
+        foreach ($pages as $i => $p) { // a scan group's credit page people have marked before, whatever this file is called
+            $p->tagImage = $thumbs[$i] !== null && $this->learned->isTag($thumbs[$i]['grey']);
+            $p->seenAd = $thumbs[$i] === null ? null : $this->learned->seenAd($number, $thumbs[$i]['grey']); // and an advert
         }
         return $pages;
+    }
+
+    /**
+     * Each page's thumbnail, read once: as 24x32 grey, its size, its outer columns as grey at 80 and 160 rows, and for
+     * a spread the image itself. null where it can't be read.
+     * @param list<Page> $pages
+     * @return list<?array{grey: list<int>, w: int, h: int, img: ?\GdImage, left: array<int, list<float>>, right: array<int, list<float>>}>
+     */
+    private function thumbs(int $number, array $pages): array
+    {
+        $out = [];
+        foreach ($pages as $i => $p) {
+            $img = @imagecreatefromjpeg($this->thumbPath($number, $i));
+            if ($img === false) {
+                $out[$i] = null;
+                continue;
+            }
+            [$w, $h] = [imagesx($img), imagesy($img)];
+            $edge = fn(bool $right, int $rows): array => array_map('floatval', Learned::greyOf($img, $right ? $w - 2 : 0, 0, 2, $h, 1, $rows));
+            $out[$i] = ['grey' => Learned::greyOf($img, 0, 0, $w, $h, 24, 32), 'w' => $w, 'h' => $h, 'img' => $p->spread ? $img : null,
+                'left' => [80 => $edge(false, 80), 160 => $edge(false, 160)], 'right' => [80 => $edge(true, 80), 160 => $edge(true, 160)]];
+        }
+        return $out;
     }
 
     /**
@@ -335,28 +398,27 @@ final class Scanner
      * other page by 26 or more. Then a spread scanned only as its halves, with a smaller scan of its middle between them:
      * the left half gets $pair, and the right half and the middle become halves of it.
      * @param list<Page> $pages
+     * @param list<?array> $thumbs (thumbs())
      */
-    private function markHalves(int $number, array $pages): void
+    private function markHalves(array $pages, array $thumbs): void
     {
-        $img = fn(int $i): \GdImage|false => @imagecreatefromjpeg($this->thumbPath($number, $i));
-        $fit = function (\GdImage $s, \GdImage $h): array { // [difference, x] of half $h at its best place across $s
-            [$w, $ht] = [imagesx($s), imagesy($s)];
-            $cw = min($w, max(1, (int) round($ht * imagesx($h) / imagesy($h))));
-            $half = Learned::greyOf($h, 0, 0, imagesx($h), imagesy($h), 24, 32);
+        $fit = function (array $s, array $h): array { // [difference, x] of half $h at its best place across spread $s
+            [$w, $ht] = [$s['w'], $s['h']];
+            $cw = min($w, max(1, (int) round($ht * $h['w'] / $h['h'])));
             $best = [255.0, 0];
             for ($x = 0; $x + $cw <= $w; $x += 4) {
-                $best = min($best, [Learned::diff(Learned::greyOf($s, $x, 0, $cw, $ht, 24, 32), $half), $x]);
+                $best = min($best, [Learned::diff(Learned::greyOf($s['img'], $x, 0, $cw, $ht, 24, 32), $h['grey']), $x]);
             }
             return $best;
         };
         foreach ($pages as $i => $p) {
-            if (!$p->spread || $p->halfOf !== null || ($s = $img($i)) === false) {
+            if (!$p->spread || $p->halfOf !== null || ($s = $thumbs[$i]) === null) {
                 continue;
             }
             foreach ([[$i + 1, $i + 2], [$i - 2, $i - 1], [$i - 1, $i + 1]] as [$a, $b]) {
                 if (isset($pages[$a], $pages[$b]) && !$pages[$a]->spread && !$pages[$b]->spread
                     && $pages[$a]->halfOf === null && $pages[$b]->halfOf === null
-                    && ($ia = $img($a)) !== false && ($ib = $img($b)) !== false) {
+                    && ($ia = $thumbs[$a]) !== null && ($ib = $thumbs[$b]) !== null) {
                     [[$da, $xa], [$db, $xb]] = [$fit($s, $ia), $fit($s, $ib)];
                     if ($da < self::HALF_DIFF && $db < self::HALF_DIFF && $xa < $xb) {
                         $pages[$a]->halfOf = $pages[$b]->halfOf = $i;
@@ -365,28 +427,23 @@ final class Scanner
                 }
             }
         }
-        $this->markSplitSpreads($number, $pages);
+        $this->markSplitSpreads($pages, $thumbs);
     }
-
-    private const int HALF_DIFF = 22;
 
     /**
      * A spread scanned only as its two halves, a smaller scan of its middle between them: the halves' facing edges carry
      * ink to the edge and line up, in their row profiles (correlation >= 0.8 at 80 rows) and their fine detail (>= 0.5
      * at 160 rows). Edges alone match on many ordinary pages (gutters and bleeds line up); the middle scan makes it sure.
      * @param list<Page> $pages
+     * @param list<?array> $thumbs (thumbs())
      */
-    private function markSplitSpreads(int $number, array $pages): void
+    private function markSplitSpreads(array $pages, array $thumbs): void
     {
-        $edge = function (int $i, bool $right, int $rows) use ($number): ?array {
-            $img = @imagecreatefromjpeg($this->thumbPath($number, $i));
-            if ($img === false) {
-                return null;
-            }
-            $g = Learned::greyOf($img, $right ? imagesx($img) - 2 : 0, 0, 2, imagesy($img), 1, $rows);
-            return array_map('floatval', $g);
+        $edge = fn(int $i, bool $right, int $rows): ?array => $thumbs[$i][$right ? 'right' : 'left'][$rows] ?? null;
+        $sd = function (array $a): float {
+            $mean = array_sum($a) / count($a);
+            return sqrt(array_sum(array_map(fn(float $v) => ($v - $mean) ** 2, $a)) / count($a));
         };
-        $sd = fn(array $a): float => sqrt(array_sum(array_map(fn(float $v) => ($v - array_sum($a) / count($a)) ** 2, $a)) / count($a));
         $corr = function (array $a, array $b) use ($sd): float {
             [$ma, $mb, $sa, $sb] = [array_sum($a) / count($a), array_sum($b) / count($b), $sd($a), $sd($b)];
             return $sa == 0 || $sb == 0 ? 0.0 : array_sum(array_map(fn(float $x, float $y) => ($x - $ma) * ($y - $mb), $a, $b)) / count($a) / $sa / $sb;
@@ -442,7 +499,7 @@ final class Scanner
         return [
             'i' => $p->index, 'name' => $p->name, 'thumb' => sprintf('%03d.jpg', $p->index),
             'w' => $p->width, 'h' => $p->height, 'spread' => $p->spread || $p->pair !== null, 'kind' => $p->kind ?? 'nonstory',
-            'series_code' => $story?->seriesCode() ?? ($named ? Story::codeFor($group['series']) : null),
+            'series_code' => $story?->seriesCode() ?? ($named ? $group['code'] ?? Story::codeFor($group['series']) : null),
             'series' => $story?->series ?? ($named ? $group['series'] : null),
             'arc' => $story?->title ?? ($named ? $group['title'] : null),
             'episode' => $group['episode'] ?? null,
@@ -465,7 +522,7 @@ final class Scanner
         }
         ob_start();
         imagejpeg(Images::scale($src, self::THUMB_WIDTH), null, 72);
-        self::write($out, (string) ob_get_clean());
+        Images::writeAtomic($out, (string) ob_get_clean());
     }
 
     private function thumbPath(int $number, int $index): string
@@ -490,7 +547,7 @@ final class Scanner
                 unset($all[$number]);
             }
             ksort($all);
-            self::write($file, json_encode($all, JSON_UNESCAPED_UNICODE));
+            Images::writeAtomic($file, json_encode($all, JSON_UNESCAPED_UNICODE));
         }
         unset($all[$number]);
         return $all;
@@ -501,23 +558,18 @@ final class Scanner
         return sprintf('%s/%s/%04d.%s', $this->imprint->index, $folder, $number, $extension);
     }
 
+    /** Status page progress: at most every 2 seconds, and always the last. */
     private function progress(array $p): void
     {
+        if ($p['stage'] !== 'finished' && microtime(true) - $this->progressAt < 2) {
+            return;
+        }
+        $this->progressAt = microtime(true);
         $p['updated'] = time();
         $elapsed = $p['updated'] - $p['started'];
         $p['minutes_left'] = $p['done'] && $p['stage'] !== 'finished'
             ? (int) ceil($elapsed / $p['done'] * ($p['total'] - $p['done']) / 60) : 0;
-        self::write($this->imprint->index . '/progress.json', json_encode($p));
-    }
-
-    private static function write(string $path, string $bytes): void
-    {
-        if (!is_dir(dirname($path))) {
-            mkdir(dirname($path), 0775, true);
-        }
-        $tmp = $path . '.tmp';
-        file_put_contents($tmp, $bytes);
-        rename($tmp, $path);
+        Images::writeAtomic($this->imprint->index . '/progress.json', json_encode($p));
     }
 
     private static function remove(string $dir): void
@@ -528,5 +580,14 @@ final class Scanner
             $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
         }
         rmdir($dir);
+    }
+
+    /** A fixed list of stories as a contents source, to merge with Combined. */
+    private static function fixed(array $stories): Source
+    {
+        return new class($stories) implements Source {
+            public function __construct(private array $stories) {}
+            public function stories(int $number): ?array { return $this->stories; }
+        };
     }
 }

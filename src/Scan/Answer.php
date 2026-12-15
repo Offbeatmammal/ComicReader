@@ -29,7 +29,7 @@ final readonly class Answer
         };
         $text = static fn(mixed $v): string => is_scalar($v) ? trim((string) $v) : '';
         $series = $text($a['series'] ?? '');
-        // a title as people write it: no trailing episode number or colon ("Hater: 01", "Mad Dogs 05", "Book Two:"),
+        // a title as people write it: no trailing episode number or colon ("Star Patrol: 01", "Night Watch 05", "Book Two:"),
         // and not the series name again
         $title = trim((string) preg_replace('/\s*:\s*\d{1,2}$|\s+0\d$|\s*[-–:]?\s+[Pp]art\s+\d{1,2}$|\s*:$/u', '', $text($a['title'] ?? '')));
         if (mb_strtolower($title) === mb_strtolower($series)) {

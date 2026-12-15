@@ -21,10 +21,11 @@ final class Segmenter
     private const int BEAM = 512;           // best partial cuts kept per page; exact for up to 9 expected stories
     private const float DEFAULT_LENGTH = 6.0;
     private const float SINGLE_RUN_PROSE = 2.5;
-    // Model answers the cut obeys rather than weighs: where one disagreed with the cut on checked issues, a page read
-    // as story was story 265 times in 273, a story page read as an advert was one 109 in 121, and a start naming
-    // another expected story started it 62 in 66. Covers, pin-ups and editorial stay evidence (48/157, 40/71, 17/23).
+    // Model answers the cut obeys rather than weighs: a page read as story, a story page read as an advert, a start
+    // naming another expected story, and a cover read in an issue's last two pages (its back cover). Covers, pin-ups
+    // and editorial elsewhere are only weighed: a story's title splash reads as either.
     private const float TRUST = 25.0;
+    private const float LOGO_START = 3.0;   // start evidence of a logo (as a series name in the title area)
 
     /** @var list<Page> pages still to place, in order */
     private array $items = [];
@@ -32,9 +33,18 @@ final class Segmenter
     private array $expected = [];
     private array $start = [];
     private array $strong = [];
+    /** @var list<float> start evidence from a logo (Logos::hits()), per item */
+    private array $logoStart = [];
     private array $end = [];
-    private array $scores = [];
     private bool $trust = true;
+    /** @var list<int> pages counted (Page::length()) before each item: a run's length is a difference */
+    private array $lengthSum = [];
+    /** @var list<list<int>> per expected story, its match evidence summed before each item */
+    private array $matchSum = [];
+    /** @var list<list<int>> per expected story, items before each one whose file name hints at it */
+    private array $namedSum = [];
+    /** @var list<int> items before each one whose file name hints at any expected story */
+    private array $hintedSum = [];
 
     /** @var array<int, ?string> per item with a model answer: the series code of the expected story it starts */
     private array $readStart = [];
@@ -57,6 +67,9 @@ final class Segmenter
         /** @var array<int, list<int>> story index => pages it may go on, best first: a panel printed on another page
          *  (the imprint's 'panel_stories'). The cut never gives it a page; it takes the first of these left free. */
         private readonly array $panels = [],
+        /** @var array<int, string> page index => series code of a checked story whose logo the page shows: a start
+         *  of that series there, or on the page before (a story can open with a splash page) */
+        private readonly array $logos = [],
     ) {}
 
     /**
@@ -109,7 +122,7 @@ final class Segmenter
         $this->trust = false;
         $before = $this->search();
         $this->repair($before);
-        [$this->trust, $this->scores] = [true, []];
+        $this->trust = true;
         foreach ($this->items as $p) {
             $p->kind = null;
         }
@@ -126,6 +139,19 @@ final class Segmenter
             }
         }
         return $result;
+    }
+
+    /** What an answer the cut obeys says of a page: 'story', 'ad' (an advert), 'back' (a back cover) or null. */
+    private function trusted(Page $p): ?string
+    {
+        $read = $this->trust ? ($this->reads[$p->index] ?? null) : null;
+        return match (true) {
+            $read === null => null,
+            $read->kind === 'story' => 'story',
+            $read->kind === 'ad' => 'ad',
+            $read->kind === 'cover' && $p->index >= count($this->pages) - 2 => 'back',
+            default => null,
+        };
     }
 
     /** @return array<int, ?string> page index => series code of its run ('' for an unknown story), absent if left out */
@@ -150,8 +176,10 @@ final class Segmenter
             if ($read === null || $was === $is) {
                 continue;
             }
+            $trusted = $this->trusted($p);
             $what = match (true) {
-                $read->kind === 'ad' && $was !== null && $is === null => 'an advert',
+                $trusted === 'ad' && $was !== null && $is === null => 'an advert',
+                $trusted === 'back' && $was !== null && $is === null => 'a back cover',
                 $read->isStory() && $was === null && $is !== null => 'a story page',
                 ($this->readStart[$k] ?? null) !== null && $is === $this->readStart[$k] => 'the start of ' . $is,
                 default => null,
@@ -199,6 +227,14 @@ final class Segmenter
             if ($p->spread) {
                 $score += 0.5;
             }
+            $logo = $this->logos[$p->index] ?? null;
+            $this->logoStart[$k] = 0.0;
+            foreach ($logo === null ? [] : $this->stories as $story) {
+                if ($story->seriesCode() === $logo) {
+                    $this->logoStart[$k] = self::LOGO_START;
+                }
+            }
+            $strong += $this->logoStart[$k];
             $read = $this->reads[$p->index] ?? null;
             if ($read?->startsStory && ($this->readStart[$k] ?? null) !== null) {
                 $strong += 4.0;
@@ -248,6 +284,7 @@ final class Segmenter
     {
         $n = count($this->items);
         $maxLength = max([14, ...array_map(fn(array $x) => (int) $x['pages'] + 3, array_filter($this->expected, fn(array $x) => !$x['estimated']))]);
+        $this->sums();
         $best = array_fill(0, $n + 1, []);
         $best[0][0] = [0.0, null];
         for ($i = 0; $i < $n; $i++) {
@@ -256,23 +293,28 @@ final class Segmenter
                 $best[$i] = array_slice($best[$i], 0, self::BEAM, true);
             }
             $page = $this->items[$i];
+            $hinted = in_array(true, $page->hintMatch, true) ? 4.0 : 0.0;
+            $trusted = $this->trusted($page) === 'story' ? self::TRUST : 0.0;
+            // every run starting here, scored once: [end, story, its mask bit, score]
+            $runs = [];
+            for ($k = $i + 1; $k <= min($n, $i + $maxLength); $k++) {
+                foreach ([null, ...array_keys($this->stories)] as $story) {
+                    $runs[] = [$k, $story, $story === null ? 0 : 1 << $story, $this->runScore($i, $k, $story)];
+                }
+            }
             foreach ($best[$i] as $mask => [$score]) {
                 // leave page i out as non-story
-                $v = $score + $page->nonStory - 1.2 - (in_array(true, $page->hintMatch, true) ? 4.0 : 0.0)
-                    - ($this->trust && ($this->reads[$page->index] ?? null)?->kind === 'story' ? self::TRUST : 0.0);
+                $v = $score + $page->nonStory - 1.2 - $hinted - $trusted;
                 if ($v > ($best[$i + 1][$mask][0] ?? -INF)) {
                     $best[$i + 1][$mask] = [$v, [$i, $mask, null, false]];
                 }
-                for ($k = $i + 1; $k <= min($n, $i + $maxLength); $k++) {
-                    foreach ([null, ...array_keys($this->stories)] as $story) {
-                        if ($story !== null && $mask & (1 << $story)) {
-                            continue;
-                        }
-                        $v = $score + $this->runScore($i, $k, $story);
-                        $next = $story === null ? $mask : $mask | (1 << $story);
-                        if ($v > ($best[$k][$next][0] ?? -INF)) {
-                            $best[$k][$next] = [$v, [$i, $mask, $story, true]];
-                        }
+                foreach ($runs as [$k, $story, $bit, $run]) {
+                    if ($mask & $bit) {
+                        continue;
+                    }
+                    $v = $score + $run;
+                    if ($v > ($best[$k][$mask | $bit][0] ?? -INF)) {
+                        $best[$k][$mask | $bit] = [$v, [$i, $mask, $story, true]];
                     }
                 }
             }
@@ -296,16 +338,34 @@ final class Segmenter
         return array_reverse($groups);
     }
 
+    /** Running totals over the items, so a run's length and story evidence are differences, not sums. */
+    private function sums(): void
+    {
+        $this->lengthSum = $this->hintedSum = [0];
+        $this->matchSum = $this->namedSum = array_fill(0, count($this->stories), [0]);
+        foreach ($this->items as $t => $p) {
+            $this->lengthSum[] = $this->lengthSum[$t] + $p->length();
+            $this->hintedSum[] = $this->hintedSum[$t] + (in_array(true, $p->hintMatch, true) ? 1 : 0);
+            foreach (array_keys($this->stories) as $s) {
+                $logo = ($this->logos[$p->index] ?? null) === $this->stories[$s]->seriesCode() ? 6 : 0; // as a read start
+                $this->matchSum[$s][] = $this->matchSum[$s][$t] + max($p->match[$s], $logo);
+                $this->namedSum[$s][] = $this->namedSum[$s][$t] + ($p->hintMatch[$s] ? 1 : 0);
+            }
+        }
+    }
+
+    /** What a story's score loses for being $length pages long. */
+    private function lengthOff(int $story, float $length): float
+    {
+        $diff = abs($length - $this->expected[$story]['pages']);
+        return ($this->expected[$story]['estimated'] ? 0.5 : 1.0) * (max($diff - 0.5, 0) + 0.8 * max($diff - 2, 0));
+    }
+
     /** How good pages items[j..k-1] are as one story (an expected one, or null for an unknown one). */
     private function runScore(int $j, int $k, ?int $story): float
     {
-        return $this->scores["$j,$k,$story"] ??= $this->computeRunScore($j, $k, $story);
-    }
-
-    private function computeRunScore(int $j, int $k, ?int $story): float
-    {
         $run = array_slice($this->items, $j, $k - $j);
-        $length = array_sum(array_map(fn(Page $p) => $p->length(), $run));
+        $length = $this->lengthSum[$k] - $this->lengthSum[$j];
         $score = $this->start[$j] + $this->end[$k - 1];
         $read = $this->reads[$run[0]->index] ?? null;
         if ($read?->isStory() && !$read->startsStory) {
@@ -317,7 +377,7 @@ final class Segmenter
         }
         if ($this->trust) {
             foreach ($run as $t => $p) {
-                if (($this->reads[$p->index] ?? null)?->kind === 'ad' || $t > 0 && ($this->readStart[$j + $t] ?? null) !== null) {
+                if (in_array($this->trusted($p), ['ad', 'back'], true) || $t > 0 && ($this->readStart[$j + $t] ?? null) !== null) {
                     $score -= self::TRUST;
                 }
             }
@@ -325,8 +385,8 @@ final class Segmenter
         if ($j === 0 || $this->end[$j - 1] > 0) {
             $score += 1.5;
         }
-        for ($t = $j + 1; $t < $k; $t++) {
-            $score -= 1.2 * $this->strong[$t] + 0.35 * ($this->start[$t] - $this->strong[$t]);
+        for ($t = $j + 1; $t < $k; $t++) { // a logo on the run's second page is no sign of another story
+            $score -= 1.2 * ($this->strong[$t] - ($t === $j + 1 ? $this->logoStart[$t] : 0.0)) + 0.35 * ($this->start[$t] - $this->strong[$t]);
         }
         for ($t = $j; $t < $k - 1; $t++) {
             $score -= 1.2 * $this->end[$t];
@@ -341,26 +401,24 @@ final class Segmenter
             }
             return $score;
         }
-        $own = array_sum(array_map(fn(Page $p) => $p->match[$story], $run));
+        $own = $this->matchSum[$story][$k] - $this->matchSum[$story][$j];
         $other = 0;
         foreach (array_keys($this->stories) as $o) {
             if ($o !== $story) {
-                $other = max($other, array_sum(array_map(fn(Page $p) => $p->match[$o], $run)));
+                $other = max($other, $this->matchSum[$o][$k] - $this->matchSum[$o][$j]);
             }
         }
         $score += 0.6 * $own - 0.3 * $other;
-        $named = count(array_filter($run, fn(Page $p) => $p->hintMatch[$story]));
-        $foreign = count(array_filter($run, fn(Page $p) => !$p->hintMatch[$story] && in_array(true, $p->hintMatch, true)));
+        $named = $this->namedSum[$story][$k] - $this->namedSum[$story][$j];
+        $foreign = $this->hintedSum[$k] - $this->hintedSum[$j] - $named; // pages hinting only at other stories
         $score += ($named ? 3.0 : 0.0) + 1.5 * $named - 5.0 * $foreign;
-        $diff = abs($length - $this->expected[$story]['pages']);
-        $weight = $this->expected[$story]['estimated'] ? 0.5 : 1.0;
-        return $score - $weight * (max($diff - 0.5, 0) + 0.8 * max($diff - 2, 0)) + 6.0;
+        return $score - $this->lengthOff($story, $length) + 6.0;
     }
 
     /**
      * Trim prose pages (letters, text features) glued to either end of a story longer than expected, then let a story
      * at least a page short take back a left-out neighbour that looks like a comic page.
-     * @return array<int, list<int>> group => pages taken back (each is flagged: about 1 in 5 is an advert)
+     * @return array<int, list<int>> group => pages taken back (each is flagged: some are adverts)
      */
     private function repair(array &$groups): array
     {
@@ -402,7 +460,7 @@ final class Segmenter
                 $edge = $side === 1 ? end($g['pages']) : $g['pages'][0];
                 $candidate = $order[$position[$edge] + $side] ?? null;
                 if ($have > $target - 1 || $candidate === null || isset($used[$candidate]) || !$comic($byIndex[$candidate])
-                    || $this->trust && ($this->reads[$candidate] ?? null)?->kind === 'ad'
+                    || in_array($this->trusted($byIndex[$candidate]), ['ad', 'back'], true)
                     || abs($have + $byIndex[$candidate]->length() - $target) >= abs($have - $target)) {
                     continue;
                 }
@@ -420,8 +478,8 @@ final class Segmenter
 
     /**
      * Each panel story on the first of its pages that no other story has; none, and it is left out. The search still
-     * cuts a panel story as a run: without it, the pages it soaks up (next-issue previews, house ads) went to the
-     * stories beside them or came out as unknown stories. Those pages leave the run as non-story, unflagged.
+     * cuts a panel story as a run, so the pages it soaks up (previews, house ads) don't go to the stories beside it or
+     * come out as unknown stories. Those pages leave the run as non-story, unflagged.
      */
     private function placePanels(array $groups): array
     {

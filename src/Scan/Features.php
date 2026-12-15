@@ -30,11 +30,10 @@ final class Features
     /**
      * @param list<Page> $pages
      * @param list<Story> $stories expected stories, in print order
-     * @param array<string, list<string>> $titleWords series code => words its checked title pages show (Learned)
      */
-    public static function measure(array $pages, array $stories, array $titleWords = []): void
+    public static function measure(array $pages, array $stories): void
     {
-        $tokens = array_map(fn(Story $s) => self::storyTokens($s) + array_fill_keys($titleWords[$s->seriesCode()] ?? [], 3), $stories);
+        $tokens = array_map(self::storyTokens(...), $stories);
         $creators = [];
         foreach ($stories as $s) {
             foreach ($s->creators as $c) {

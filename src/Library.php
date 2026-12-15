@@ -49,7 +49,7 @@ final readonly class Library
                 (SELECT ep.page_id FROM arc a3 JOIN episode e3 ON e3.arc_id = a3.id
                     JOIN issue i3 ON i3.id = e3.issue_id JOIN episode_page ep ON ep.episode_id = e3.id
                     JOIN page p3 ON p3.id = ep.page_id
-                    WHERE a3.series_id = s.id AND p3.hidden = 0 ORDER BY i3.seq, e3.number, p3.at LIMIT 1) AS cover,
+                    WHERE a3.series_id = s.id AND p3.hidden = 0 AND p3.missing = 0 ORDER BY i3.seq, e3.number, p3.at LIMIT 1) AS cover,
                 (SELECT group_concat(a4.title || ' ' || replace(replace(replace(replace(a4.creators, '[', ''), ']', ''), '\"', ''), ',', ' '), ' ')
                     FROM arc a4 WHERE a4.series_id = s.id) AS search
             FROM series s
@@ -126,7 +126,7 @@ final readonly class Library
                 JOIN page p ON p.id = ep.page_id
                 WHERE e.arc_id = ? AND e.id = (SELECT e2.id FROM episode e2 JOIN issue i2 ON i2.id = e2.issue_id
                     WHERE e2.arc_id = ? ORDER BY i2.seq, e2.number LIMIT 1)
-                    AND p.hidden = 0
+                    AND p.hidden = 0 AND p.missing = 0
                 ORDER BY p.at LIMIT 8', [$arc['id'], $arc['id']]);
         }
         return $arcs;
@@ -155,7 +155,7 @@ final readonly class Library
                 e.id AS episode_id, e.number AS ep_no
             FROM episode e JOIN issue i ON i.id = e.issue_id
             JOIN episode_page ep ON ep.episode_id = e.id JOIN page p ON p.id = ep.page_id
-            WHERE e.arc_id = ? AND p.hidden = 0 ORDER BY i.seq, e.number, p.at LIMIT ? OFFSET ?', [$arcId, $limit, $offset]);
+            WHERE e.arc_id = ? AND p.hidden = 0 AND p.missing = 0 ORDER BY i.seq, e.number, p.at LIMIT ? OFFSET ?', [$arcId, $limit, $offset]);
     }
 
     /** One page of issues with their cover: the first page marked cover, else the first page of the scan. */
@@ -170,7 +170,7 @@ final readonly class Library
                 a.id AS arc_id, a.title AS arc_title
             FROM arc a JOIN episode e ON e.arc_id = a.id JOIN issue i ON i.id = e.issue_id
             JOIN episode_page ep ON ep.episode_id = e.id JOIN page p ON p.id = ep.page_id
-            WHERE a.series_id = ? AND p.hidden = 0
+            WHERE a.series_id = ? AND p.hidden = 0 AND p.missing = 0
             ORDER BY coalesce(CASE WHEN a.number_from >= 100000 THEN (a.number_from - 100000) * 10 + 5 ELSE a.number_from * 10 END, (SELECT MIN(i2.seq) FROM episode e2 JOIN issue i2 ON i2.id = e2.issue_id
                 WHERE e2.arc_id = a.id)), a.title, i.seq, e.number, p.at LIMIT ? OFFSET ?', [$seriesId, $limit, $offset]);
     }
@@ -284,7 +284,7 @@ final readonly class Library
 
     /**
      * Stories a page of this issue can move to: those with pages in it, then those its contents list names that have
-     * none (a story the scanner missed), then the previous issue's (a serial carries on: "from Issue 1").
+     * none (a story the scanner missed), then those of the issues around it ("in Issue 1").
      * @return list<array{id: int, series: string, title: string, number_from: ?int, number_to: ?int, from?: int}>
      */
     public function issueStories(array $issue): array
@@ -303,13 +303,17 @@ final readonly class Library
                 $have[] = $arc['id'];
             }
         }
-        if (($prev = $this->neighbour($issue, -1)) !== null) {
-            $number = (int) Db::one($this->pdo, 'SELECT number FROM issue WHERE id = ?', [$prev])['number'];
+        // a serial carries on: the stories of the three issues before (nearest first), then of the next one
+        $near = [...Db::all($this->pdo, 'SELECT id, number FROM issue WHERE imprint_id = ? AND seq < (SELECT seq FROM issue WHERE id = ?)
+                ORDER BY seq DESC LIMIT 3', [$issue['imprint_id'], $issue['id']]),
+            ...Db::all($this->pdo, 'SELECT id, number FROM issue WHERE imprint_id = ? AND seq > (SELECT seq FROM issue WHERE id = ?)
+                ORDER BY seq LIMIT 1', [$issue['imprint_id'], $issue['id']])];
+        foreach ($near as $other) {
             foreach (Db::all($this->pdo, 'SELECT DISTINCT a.id, s.name AS series, a.title, a.number_from, a.number_to
                 FROM episode e JOIN arc a ON a.id = e.arc_id JOIN series s ON s.id = a.series_id
-                WHERE e.issue_id = ? ORDER BY s.sort_name, a.title', [$prev]) as $arc) {
+                WHERE e.issue_id = ? ORDER BY s.sort_name, a.title', [$other['id']]) as $arc) {
                 if (!in_array($arc['id'], $have, true)) {
-                    $rows[] = $arc + ['from' => $number];
+                    $rows[] = $arc + ['from' => (int) $other['number']];
                     $have[] = $arc['id'];
                 }
             }
@@ -371,7 +375,7 @@ final readonly class Library
         }
         $out = [];
         foreach (Db::all($this->pdo, "SELECT i.id AS issue_id, c.id, c.w, c.h, c.spread FROM issue i
-                JOIN page c ON c.id = (SELECT p.id FROM page p WHERE p.issue_id = i.id AND p.hidden = 0
+                JOIN page c ON c.id = (SELECT p.id FROM page p WHERE p.issue_id = i.id AND p.hidden = 0 AND p.missing = 0
                     ORDER BY p.kind = 'cover' DESC, p.pos LIMIT 1)
                 WHERE i.id IN (" . implode(',', array_map('intval', $issueIds)) . ')') as $r) {
             $out[(int) $r['issue_id']] = $r;

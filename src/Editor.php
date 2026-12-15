@@ -13,8 +13,6 @@ use PDO;
  */
 final readonly class Editor
 {
-    public const array ACTIONS = ['hide', 'show', 'kind', 'assign'];
-
     public function __construct(private PDO $pdo) {}
 
     /**
@@ -79,24 +77,29 @@ final readonly class Editor
         }
         $in = implode(',', $issueIds);
         $this->pdo->beginTransaction();
-        $pageIds = array_map('intval', array_column(Db::all($this->pdo, "SELECT id FROM page WHERE issue_id IN ($in)"), 'id'));
-        $payload = ['pages' => $pageIds ? $this->snapshot($pageIds) : [], 'created' => [], 'deleted' => [],
-            'issues' => Db::all($this->pdo, "SELECT id, status FROM issue WHERE id IN ($in)")];
-        $this->pdo->exec("UPDATE page SET source = 'manual' WHERE issue_id IN ($in)");
-        $this->pdo->exec("UPDATE issue SET status = 'verified' WHERE id IN ($in)");
-        // its "second look" flags have now been seen, so the Importer doesn't reopen it for them again
-        // undoing the verify leaves them seen (issue.looked keeps them)
-        foreach (Db::all($this->pdo, "SELECT id, flags, looked FROM issue WHERE id IN ($in)") as $r) {
-            $second = array_filter(json_decode($r['flags'] ?? '[]', true) ?: [], fn(string $f) => str_starts_with($f, 'second look:'));
-            if ($second) {
-                $looked = array_values(array_unique([...json_decode($r['looked'], true) ?: [], ...$second]));
-                $this->pdo->prepare('UPDATE issue SET looked = ? WHERE id = ?')->execute([json_encode($looked), $r['id']]);
+        try {
+            $pageIds = array_map('intval', array_column(Db::all($this->pdo, "SELECT id FROM page WHERE issue_id IN ($in)"), 'id'));
+            $payload = ['pages' => $pageIds ? $this->snapshot($pageIds) : [], 'created' => [], 'deleted' => [],
+                'issues' => Db::all($this->pdo, "SELECT id, status FROM issue WHERE id IN ($in)")];
+            $this->pdo->exec("UPDATE page SET source = 'manual' WHERE issue_id IN ($in)");
+            $this->pdo->exec("UPDATE issue SET status = 'verified' WHERE id IN ($in)");
+            // its "second look" flags have now been seen, so the Importer doesn't reopen it for them again
+            // undoing the verify leaves them seen (issue.looked keeps them)
+            foreach (Db::all($this->pdo, "SELECT id, flags, looked FROM issue WHERE id IN ($in)") as $r) {
+                $second = array_filter(json_decode($r['flags'] ?? '[]', true) ?: [], fn(string $f) => str_starts_with($f, 'second look:'));
+                if ($second) {
+                    $looked = array_values(array_unique([...json_decode($r['looked'], true) ?: [], ...$second]));
+                    $this->pdo->prepare('UPDATE issue SET looked = ? WHERE id = ?')->execute([json_encode($looked), $r['id']]);
+                }
             }
+            $this->pdo->prepare('INSERT INTO edit_log (action, payload, account_id) VALUES (?, ?, ?)')
+                ->execute(['verify', json_encode($payload), $accountId]);
+            $id = (int) $this->pdo->lastInsertId();
+            $this->pdo->commit();
+        } catch (\Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
         }
-        $this->pdo->prepare('INSERT INTO edit_log (action, payload, account_id) VALUES (?, ?, ?)')
-            ->execute(['verify', json_encode($payload), $accountId]);
-        $id = (int) $this->pdo->lastInsertId();
-        $this->pdo->commit();
         return $id;
     }
 
@@ -107,12 +110,17 @@ final readonly class Editor
     public function resetToAutomatic(int $issueId, ?int $accountId): void
     {
         $this->pdo->beginTransaction();
-        $this->pdo->prepare("DELETE FROM episode WHERE issue_id = ? AND source = 'manual'")->execute([$issueId]);
-        $this->pdo->prepare("UPDATE page SET source = 'auto' WHERE issue_id = ?")->execute([$issueId]);
-        $this->pdo->prepare("UPDATE issue SET status = 'review', src_hash = NULL WHERE id = ?")->execute([$issueId]);
-        $this->pdo->prepare('INSERT INTO edit_log (action, payload, account_id, undone) VALUES (?, ?, ?, 1)')
-            ->execute(['reset', json_encode(['issue' => $issueId]), $accountId]);
-        $this->pdo->commit();
+        try {
+            $this->pdo->prepare("DELETE FROM episode WHERE issue_id = ? AND source = 'manual'")->execute([$issueId]);
+            $this->pdo->prepare("UPDATE page SET source = 'auto' WHERE issue_id = ?")->execute([$issueId]);
+            $this->pdo->prepare("UPDATE issue SET status = 'review', src_hash = NULL WHERE id = ?")->execute([$issueId]);
+            $this->pdo->prepare('INSERT INTO edit_log (action, payload, account_id, undone) VALUES (?, ?, ?, 1)')
+                ->execute(['reset', json_encode(['issue' => $issueId]), $accountId]);
+            $this->pdo->commit();
+        } catch (\Throwable $e) {
+            $this->pdo->rollBack();
+            throw $e;
+        }
     }
 
     /** @return list<int> the pages an edit changed (empty for an unknown edit) */
@@ -139,9 +147,10 @@ final readonly class Editor
             $this->restore($p);
             $this->pdo->prepare('UPDATE edit_log SET undone = 1 WHERE id = ?')->execute([$logId]);
             $this->pdo->commit();
-        } catch (\PDOException) {
+        } catch (\Throwable $e) {
             $this->pdo->rollBack();
-            throw new \InvalidArgumentException('That edit can’t be undone any more: later edits changed the same stories.');
+            throw $e instanceof \PDOException
+                ? new \InvalidArgumentException('That edit can’t be undone any more: later edits changed the same stories.') : $e;
         }
         return true;
     }
@@ -215,10 +224,10 @@ final readonly class Editor
     }
 
     /**
-     * Pages scanned out of order (prog 278: a story's first page filed at the back) read after page $after (as the
-     * sheet numbers them, from 1; 0 puts them first). Only the reading order moves (page.place): pos stays the scan
-     * order, which the scanner's flags and corrections lines count in.
-     * shortcut: the scanner still sees the scan order; write a move back to corrections/ if its cut needs it.
+     * Pages scanned out of order (a story's first page filed at the back) read after page $after (as the sheet
+     * numbers them, from 1; 0 puts them first). Only the reading order moves (page.place): pos stays the scan order,
+     * which the scanner's flags count in.
+     * Limit: the scanner still cuts in scan order, so a move doesn't change what it reads next time.
      * @param list<int> $pageIds
      */
     private function place(array $pageIds, int $after): void
@@ -310,7 +319,7 @@ final readonly class Editor
                 SELECT ?, id, pos FROM page WHERE id = ?')->execute([$episodeId, $p['id']]);
         }
         $in = implode(',', array_column($pages, 'id'));
-        // the issue's front cover stays its cover: moved into a story, it is both (early progs open a story on it)
+        // the issue's front cover stays its cover: moved into a story, it is both (some comics open a story on it)
         $this->pdo->exec("UPDATE page SET kind = CASE WHEN kind = 'cover' AND NOT EXISTS (SELECT 1 FROM page c
                 WHERE c.issue_id = page.issue_id AND c.kind = 'cover' AND c.missing = 0 AND c.pos < page.pos)
                 THEN 'cover' ELSE 'story' END, source = 'manual' WHERE id IN ($in)");
@@ -356,7 +365,7 @@ final readonly class Editor
 
     /**
      * Rename a story, or merge it into the story that already has the new name (in its series or another): its pages
-     * move there (source = 'manual', so the corrections write-back carries the new name to the scanner), the expected
+     * move there (source = 'manual', so a re-import keeps them under the new name), the expected
      * span joins the other's, and the old story goes. An alias sends imports that still use the old name (the
      * contents list, pages not yet checked) to the new one. One edit_log row; undo() puts it all back.
      * @return array{0: int, 1: int} the story it is now, and the edit_log id

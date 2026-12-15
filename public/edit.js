@@ -1,10 +1,10 @@
 // Edit controls, for editors only: the reader's "Edit this page" panel and the Pages view's bulk edit form.
 //  - .story-picker selects are filled from /edit/stories (the stories of the page's issue; .story-search searches)
 //  - in the reader, the hidden page_ids[] and return fields follow the page on screen (event from reader.js)
-//  - in the Pages view, shift-click ticks every page between two ticks
+//  - in the Pages view, shift-click ticks every page between two ticks (on a touch screen, "Tick 5–9" does)
 'use strict';
 
-// Buttons that change the library ask first with public/arm.js (data-arm). Forms that go back to this page fill in
+// Edits on this sheet go ahead in one tap: each can be undone from the bar. Forms that go back to this page fill in
 // their return address as they post.
 for (const input of document.querySelectorAll('.edit-return')) {
   input.form.addEventListener('submit', () => { if (!input.value) input.value = location.pathname + location.search; });
@@ -45,32 +45,71 @@ async function postInPlace(form, submitter) {
       location.assign(res.url);
       return;
     }
-    const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-    for (const id of ['sheet-head', 'sheet-pages']) {
-      const fresh = doc.getElementById(id);
-      if (fresh) document.getElementById(id)?.replaceWith(fresh);
-    }
-    const picker = document.querySelector('.bulk-edit .story-picker'), list = doc.querySelector('.bulk-edit .story-picker');
-    if (picker && list) picker.replaceChildren(...list.children); // a new story is in the list now
-    for (const input of document.querySelectorAll('.bulk-edit .new-story input')) input.value = '';
+    swapIn(new DOMParser().parseFromString(await res.text(), 'text/html'));
     const done = new Set(body.getAll('page_ids[]').map(String)); // changed now: untick them, so Apply can't do it twice
     for (const b of boxes()) if (done.has(b.value)) b.checked = false;
-    document.querySelector('main .flash')?.remove();
-    const flash = doc.querySelector('main .flash');
-    if (flash) {
-      document.querySelector('main').prepend(flash);
-      float(flash);
-    }
-    const count = doc.querySelector('.account-nav a[href^="/review"]'), mine = document.querySelector('.account-nav a[href^="/review"]');
-    if (count && mine) mine.textContent = count.textContent;
-    last = null;
     showPicked();
+    for (const input of document.querySelectorAll('.bulk-edit .new-story input, .bulk-edit .story-search')) input.value = '';
+    document.querySelector('.bulk-edit .story-results')?.replaceChildren();
   } finally {
     if (submitter) {
       submitter.disabled = false;
       document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); // disarm it (arm.js)
     }
   }
+}
+
+// Put a freshly fetched copy of this page's sheet in place: the head and pages, the story list, its message and the
+// header's queue count. Ticks stay ticked (by page id).
+function swapIn(doc) {
+  const ticked = new Set(boxes().filter((b) => b.checked).map((b) => b.value));
+  // The page at the top of the screen stays where it is, however much the flags or pages above it grew or shrank
+  const anchor = [...document.querySelectorAll('#sheet-pages .sheet > li')].find((li) => li.getBoundingClientRect().bottom > 0);
+  const top = anchor?.getBoundingClientRect().top;
+  for (const id of ['sheet-head', 'sheet-pages']) {
+    const fresh = doc.getElementById(id);
+    if (fresh) document.getElementById(id)?.replaceWith(fresh);
+  }
+  const again = anchor && document.getElementById(anchor.id);
+  if (again) scrollBy({ top: again.getBoundingClientRect().top - top, behavior: 'instant' });
+  for (const b of boxes()) b.checked = ticked.has(b.value);
+  const picker = document.querySelector('.bulk-edit .story-picker'), list = doc.querySelector('.bulk-edit .story-picker');
+  if (picker && list) picker.replaceChildren(...list.children); // a new story is in the list now
+  const buttons = document.querySelector('.bulk-edit .story-buttons'), newButtons = doc.querySelector('.bulk-edit .story-buttons');
+  if (buttons && newButtons) buttons.replaceWith(newButtons); // and its button, coloured as the sheet now is
+  const flash = doc.querySelector('main .flash');
+  if (flash) {
+    document.querySelector('main .flash')?.remove();
+    showFlash(flash);
+  }
+  const count = doc.querySelector('.account-nav a[href^="/review"]'), mine = document.querySelector('.account-nav a[href^="/review"]');
+  if (count && mine) mine.textContent = count.textContent;
+  last = null;
+  if (chip) chip.hidden = true;
+  showPicked();
+}
+
+// On Check pages an edit's message and its Undo stay in the bar until the next edit (the sheet is long, and a toast at
+// the top is gone before you have checked the pages it changed). The message's own form stays, hidden, for Undo to post.
+const note = document.querySelector('.bulk-bar .bar-note');
+function showFlash(flash) {
+  document.querySelector('main').prepend(flash);
+  if (!note) {
+    float(flash);
+    return;
+  }
+  flash.hidden = true;
+  const form = flash.querySelector('form');
+  const undo = form && Object.assign(document.createElement('button'), { type: 'submit', textContent: 'Undo' });
+  if (undo) {
+    form.id = 'undo-form';
+    undo.setAttribute('form', form.id);
+  }
+  note.replaceChildren(`${flash.querySelector('span')?.textContent ?? ''} `, ...(undo ? [undo] : []));
+}
+if (note) {
+  const flash = document.querySelector('main .flash'); // from the page before (Mark verified & next)
+  if (flash) showFlash(flash);
 }
 document.addEventListener('submit', (e) => {
   if (!inPlace || e.defaultPrevented || !backHere(e.target)) return;
@@ -91,12 +130,34 @@ async function fillPicker(form, q = '') {
   select.replaceChildren(new Option(stories.length ? 'Choose a story…' : (q ? 'No stories match' : 'No stories in this issue'), ''));
   for (const s of stories) select.add(new Option(s.label, s.id));
   if ([...select.options].some((o) => o.value === keep)) select.value = keep;
-  // Search results show as an open list under the box (a closed select hides that anything was found);
-  // a single match is chosen for you.
-  select.size = q && stories.length > 1 ? Math.min(stories.length + 1, 8) : 0;
+  // Search results show as buttons under the box (a closed select hides that anything was found, and iPads ignore a
+  // select's size); a single match is chosen for you.
   if (q && stories.length === 1) select.value = String(stories[0].id);
+  const search = form.querySelector('.story-search');
+  let results = form.querySelector('.story-results');
+  if (!results && search) {
+    results = Object.assign(document.createElement('div'), { className: 'story-results' });
+    results.setAttribute('role', 'group');
+    results.setAttribute('aria-label', 'Stories found');
+    search.after(results);
+  }
+  results?.replaceChildren(...(q ? stories : []).map((s) => {
+    const b = Object.assign(document.createElement('button'), { type: 'button', value: s.id, textContent: s.label });
+    b.setAttribute('aria-pressed', String(select.value === String(s.id)));
+    return b;
+  }));
   form.dataset.loadedFor = page;
 }
+
+// Tapping a found story chooses it in the list
+document.addEventListener('click', (e) => {
+  const b = e.target.closest?.('.story-results button');
+  if (!b) return;
+  const select = b.closest('form').querySelector('.story-picker');
+  select.value = b.value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  for (const other of b.parentElement.children) other.setAttribute('aria-pressed', String(other === b));
+});
 
 for (const form of document.querySelectorAll('.story-form')) {
   let timer = 0;
@@ -150,7 +211,7 @@ document.addEventListener('reader:page', ({ detail: page }) => {
   }
 });
 
-// ---- Pages view: shift-click selects a range --------------------------------------------------------------
+// ---- Pages view: shift-click (or the range chip) selects a range ------------------------------------------
 let last = null;
 const boxes = () => [...document.querySelectorAll('input.pick')]; // the sheet is swapped after each edit
 const bar = document.querySelector('.bulk-bar'), out = document.querySelector('#picked');
@@ -165,6 +226,20 @@ if (toggle) {
     toggle.textContent = open ? 'Close ▴' : 'Change ▾';
   });
 }
+// The story buttons cover most moves, so the list, search and "New story" open from "Other story…": the bar then
+// takes a third of a landscape iPad instead of half (without JavaScript they always show)
+const otherStory = bar && document.querySelector('.bulk-bar .move-to') && Object.assign(document.createElement('button'),
+  { type: 'button', className: 'other-story', textContent: 'Other story…' });
+if (otherStory) {
+  bar.classList.add('compact');
+  otherStory.setAttribute('aria-expanded', 'false');
+  bar.querySelector('.kind-buttons')?.before(otherStory);
+  otherStory.addEventListener('click', () => {
+    const open = bar.classList.toggle('picking');
+    otherStory.setAttribute('aria-expanded', String(open));
+    if (open) bar.querySelector('.story-picker')?.focus();
+  });
+}
 function showPicked() {
   const count = boxes().filter((b) => b.checked).length;
   bar?.classList.toggle('idle', !count);
@@ -172,13 +247,30 @@ function showPicked() {
 }
 showPicked();
 document.addEventListener('change', (e) => { if (e.target.matches?.('input.pick')) showPicked(); });
+// Without a shift key (a touch screen), ticking a second page offers "Tick 5–9" above the bar for the pages between
+const chip = bar && Object.assign(document.createElement('button'), { type: 'button', className: 'range-chip', hidden: true });
+let run = [];
+if (chip) {
+  bar.append(chip);
+  chip.addEventListener('click', () => {
+    for (const b of run) b.checked = true;
+    chip.hidden = true;
+    showPicked();
+  });
+}
+const pageNo = (box) => box.closest('li')?.id.replace('page-', '');
 document.addEventListener('click', (e) => {
   const box = e.target.closest?.('input.pick');
   if (!box) return;
   const all = boxes();
-  if (e.shiftKey && last && all.includes(last)) {
-    const [a, b] = [all.indexOf(last), all.indexOf(box)].sort((x, y) => x - y);
+  const [a, b] = last && all.includes(last) ? [all.indexOf(last), all.indexOf(box)].sort((x, y) => x - y) : [0, 0];
+  if (e.shiftKey && b > a) {
     for (const other of all.slice(a, b + 1)) other.checked = box.checked;
+  }
+  run = box.checked && last?.checked && !e.shiftKey ? all.slice(a, b + 1) : [];
+  if (chip) {
+    chip.hidden = !run.some((other) => !other.checked);
+    chip.textContent = `Tick ${pageNo(all[a])}–${pageNo(all[b])}`;
   }
   last = box;
   showPicked();
@@ -193,6 +285,7 @@ document.addEventListener('click', (e) => {
   const want = new Set(link.dataset.select.split(' ').map((n) => `page-${n}`));
   for (const b of boxes()) b.checked = want.has(b.closest('li')?.id);
   last = null;
+  if (chip) chip.hidden = true;
   showPicked();
   const first = document.getElementById(`page-${link.dataset.select.split(' ')[0]}`);
   first?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -202,13 +295,26 @@ document.addEventListener('click', (e) => {
 // ---- Pages view: one "Change them" list; the story list only matters for "Move to a story" ---------------
 const action = document.querySelector('.bulk-action'), apply = document.querySelector('.bulk-apply');
 const moveTo = document.querySelector('.move-to');
+// Every control stays where it is whatever the action (Apply never moves): the ones the action doesn't use are dimmed,
+// and touching one picks its action (choose a story: "Move to a story"; type a page: "Move after page…")
 function showAction() {
   const option = action.selectedOptions[0];
-  if (moveTo) moveTo.hidden = action.value !== 'assign';
-  for (const el of document.querySelectorAll('[data-show-for]')) el.hidden = action.value !== el.dataset.showFor;
-  if (apply && option?.dataset.arm) apply.dataset.arm = option.dataset.arm;
+  moveTo?.classList.toggle('inactive', action.value !== 'assign');
+  for (const el of document.querySelectorAll('[data-show-for]')) el.classList.toggle('inactive', action.value !== el.dataset.showFor);
+  if (apply && option?.dataset.title) apply.title = option.dataset.title;
+}
+function pick(value) {
+  if (action.value === value) return;
+  action.value = value;
+  showAction();
 }
 if (action) {
-  action.addEventListener('change', showAction);
+  action.addEventListener('change', () => {
+    showAction();
+    if (action.value === 'assign' && otherStory && !bar.classList.contains('picking')) otherStory.click(); // it needs the list
+  });
+  moveTo?.addEventListener('focusin', () => pick('assign'));
+  moveTo?.addEventListener('click', () => pick('assign'));
+  for (const el of document.querySelectorAll('[data-show-for]')) el.addEventListener('focusin', () => pick(el.dataset.showFor));
   showAction();
 }
