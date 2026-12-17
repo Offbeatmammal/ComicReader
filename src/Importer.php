@@ -271,6 +271,17 @@ final class Importer
             $ref = $pageIds[$p['name']];
             // a cover can also be its story's first page (index: kind cover with a series)
             $kind = $p['kind'] ?? '';
+            if ($ref['manual'] && ($p['series_code'] ?? null) !== null && array_key_exists('episode', $p)) {
+                // a checked page keeps its story, but its episode number is the scanner's to give (the site can't set one),
+                // so a better count reaches it: six episode 1s in a row went unnoticed (17 Dec 2026)
+                $this->stmt('ep_num', 'UPDATE episode SET number = :n WHERE id = (SELECT episode_id FROM episode_page WHERE page_id = :p)
+                        AND number IS NOT :n AND arc_id IN (SELECT a.id FROM arc a JOIN series s ON s.id = a.series_id
+                            WHERE s.imprint_id = :i AND s.code = :c AND a.title = :t
+                        UNION SELECT al.arc_id FROM arc_alias al JOIN series s ON s.id = al.series_id
+                            WHERE s.imprint_id = :i AND s.code = :c AND al.title = :t)')
+                    ->execute(['n' => $p['episode'], 'p' => $ref['id'], 'i' => $imprintId,
+                        'c' => self::seriesCode($p['series_code'], $p['series'] ?? $p['series_code']), 't' => $p['arc'] ?: self::UNTITLED]);
+            }
             if ($ref['manual'] || $kind !== PageKind::Story->value && $kind !== PageKind::Cover->value || $p['group'] === null) {
                 continue;
             }

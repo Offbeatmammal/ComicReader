@@ -115,8 +115,17 @@ function reader({ base, title, n, fit: startFit, pages, csrf, end: after, furthe
   function prepare(dir, k = i + dir, fromEnd = dir < 0) {
     const p = pages[k];
     if (!p) return null;
-    const b = bucket(p), o = pose(p, fromEnd);
-    spare.src = srcFor(p, b);
+    const b = bucket(p), o = pose(p, fromEnd), src = srcFor(p, b);
+    // An <img> shows its old picture until a new src has loaded, so a page the server is still resizing (~1 s for a
+    // large scan) slid in looking like the page before. A fresh layer shows the page's thumbnail until it arrives.
+    if (spare.getAttribute('src') !== src) {
+      const fresh = spare.cloneNode(false);
+      fresh.removeAttribute('src');
+      fresh.style.background = `#111 url(/img/thumb/${img(p).id}) center / 100% 100% no-repeat`;
+      spare.replaceWith(fresh);
+      spare = fresh;
+    }
+    spare.src = src;
     spare.style.width = `${o.pw}px`; spare.style.height = `${o.ph}px`;
     spare.style.transition = 'none';
     spare.style.visibility = 'visible';
